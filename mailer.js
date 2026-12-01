@@ -1,4 +1,4 @@
-
+    
 // ============================================================
 // BANANA MYSTERY VAULT
 // Gmail SMTP Email Verification System
@@ -58,21 +58,23 @@ function createTransport() {
     const port = Number(process.env.SMTP_PORT || 587);
 
     return nodemailer.createTransport({
-
-        host: process.env.SMTP_HOST || 'smtp.gmail.com',
-
+        host: 'smtp.gmail.com',
         port: port,
-
-        secure: port === 465,
+        secure: false,
+        requireTLS: true,
 
         auth: {
             user: process.env.SMTP_USER,
             pass: process.env.SMTP_PASS
         },
 
-        connectionTimeout: 15000,
-        greetingTimeout: 15000,
-        socketTimeout: 20000
+        tls: {
+            minVersion: 'TLSv1.2'
+        },
+
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 30000
     });
 }
 
@@ -107,11 +109,12 @@ async function status() {
         return true;
 
     } catch (error) {
-
-        console.error(
-            '[EMAIL] SMTP connection failed:',
-            error.message
-        );
+        console.error('[EMAIL] SMTP connection failed:', {
+            message: error.message,
+            code: error.code,
+            command: error.command,
+            response: error.response
+        });
 
         return false;
 
@@ -180,7 +183,7 @@ If you did not request this code, you can ignore this email.
 
 Thank you,
 Banana Mystery Vault Team
-    `;
+`;
 
     // HTML email
     const html = `
@@ -220,9 +223,7 @@ Banana Mystery Vault Team
 
     <p>Hello ${safeName},</p>
 
-    <p>
-        Your one-time verification code is:
-    </p>
+    <p>Your one-time verification code is:</p>
 
     <div style="
         background:#f7f0e5;
@@ -271,7 +272,7 @@ Banana Mystery Vault Team
 
 </body>
 </html>
-    `;
+`;
 
     // Create transporter
     const transporter = createTransport();
@@ -307,11 +308,12 @@ Banana Mystery Vault Team
         };
 
     } catch (error) {
-
-        console.error(
-            '[EMAIL] Sending failed:',
-            error.message
-        );
+        console.error('[EMAIL] Sending failed:', {
+            message: error.message,
+            code: error.code,
+            command: error.command,
+            response: error.response
+        });
 
         throw error;
 
