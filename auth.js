@@ -120,7 +120,7 @@ const sendNewCode = async user => {
   user.emailCodeSentAt = Date.now();
   await user.save();
 
-  return (await mailer.sendCode(user.email, user.username, code, CODE_MINUTES)) || { sent: true };
+  await mailer.sendCode(user.email, user.username, code, CODE_MINUTES);
 };
 
 // ---------- Email code as a second login step (another two-factor option) ----------
@@ -134,7 +134,7 @@ const sendLoginOtp = async (user, purpose) => {
   user.emailOtpSentAt = Date.now();
   await user.save();
 
-  return (await mailer.sendCode(user.email, user.username, code, OTP_MINUTES, purpose)) || { sent: true };
+  await mailer.sendCode(user.email, user.username, code, OTP_MINUTES, purpose);
 };
 
 // Seconds still to wait before another code can be sent (0 = can send now)
@@ -265,12 +265,12 @@ router.post('/register', dbUp, async (req, res) => {
 
     let mail;
     try {
-      mail = await sendNewCode(user);
+      await sendNewCode(user);
     } catch (mailErr) {
       console.error('Email error:', mailErr.message);
       await User.deleteOne({ _id: user._id });   // so the player can try again
       return res.status(502).json({
-        error: 'Could not send the email. The server terminal shows the reason.'
+        error: 'Could not send the email. Check the address and try again.'
       });
     }
 
@@ -405,15 +405,13 @@ router.post('/resend-code', dbUp, async (req, res) => {
 
     let mail;
     try {
-      mail = await sendNewCode(user);
+      await sendNewCode(user);
     } catch (mailErr) {
       console.error('Email error:', mailErr.message);
-      return res.status(502).json({
-        error: 'Could not send the email. The server terminal shows the reason.'
-      });
+      return res.status(502).json({ error: 'Could not send the email.' });
     }
 
-    res.json({ ok: true, practice: isPractice(mail), email: maskEmail(user.email) });
+    res.json({ ok: true, email: maskEmail(user.email) });
 
   } catch (err) {
     console.error('Resend error:', err.message);
@@ -453,10 +451,10 @@ router.post('/login', dbUp, async (req, res) => {
 
       if (!code) {
         // Step 2 starts: no session yet. The OTP is emailed right now.
-        let sent = false, practice = false;
+        let sent = false;
         if (otpWait(user) === 0) {
           try {
-            practice = isPractice(await sendLoginOtp(user, 'login'));
+            await sendLoginOtp(user, 'login');
             sent = true;
           } catch (mailErr) {
             console.error('Email error:', mailErr.message);
@@ -465,8 +463,7 @@ router.post('/login', dbUp, async (req, res) => {
         return res.json({
           twoFactor: true,
           email: maskEmail(user.email),
-          sent,
-          practice
+          sent
         });
       }
 
@@ -479,8 +476,8 @@ router.post('/login', dbUp, async (req, res) => {
         });
       }
 
-      user.twoFactorLastStep = step;
-      await user.save();
+      // checkEmailOtp() already clears and saves the one-time code.
+      // Do not write an undefined 'step' variable here.
     }
 
     setSession(res, user);
@@ -523,15 +520,13 @@ router.post('/login/email-code', dbUp, async (req, res) => {
 
     let mail;
     try {
-      mail = await sendLoginOtp(user, 'login');
+      await sendLoginOtp(user, 'login');
     } catch (mailErr) {
       console.error('Email error:', mailErr.message);
-      return res.status(502).json({
-        error: 'Could not send the email. The server terminal shows the reason.'
-      });
+      return res.status(502).json({ error: 'Could not send the email.' });
     }
 
-    res.json({ ok: true, practice: isPractice(mail), email: maskEmail(user.email) });
+    res.json({ ok: true, email: maskEmail(user.email) });
 
   } catch (err) {
     console.error('Email code error:', err.message);

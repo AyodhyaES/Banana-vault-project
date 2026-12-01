@@ -1,245 +1,347 @@
 
-// ======================================================
-// BANANA MYSTERY VAULT - EMAIL SERVICE
-// Nodemailer + Gmail OAuth2 + OTP Verification
-// ======================================================
+// ============================================================
+// BANANA MYSTERY VAULT
+// Gmail SMTP Email Verification System
+// ============================================================
 
 const nodemailer = require('nodemailer');
 
-// Email templates
-const TEXTS = {
-  signup: {
-    subject: 'Your Banana Mystery Vault verification code',
-    lead: 'Your verification code is'
-  },
+// ============================================================
+// REQUIRED ENVIRONMENT VARIABLES
+// ============================================================
 
-  login: {
-    subject: 'Your Banana Mystery Vault login code',
-    lead: 'Your login code is'
-  }
-};
-
-// Required OAuth2 configuration
 const REQUIRED_ENV = [
-  'SMTP_USER',
-  'GMAIL_CLIENT_ID',
-  'GMAIL_CLIENT_SECRET',
-  'GMAIL_REFRESH_TOKEN'
+    'SMTP_HOST',
+    'SMTP_PORT',
+    'SMTP_USER',
+    'SMTP_PASS'
 ];
 
-// Check email configuration
-const missing = () => {
-  return REQUIRED_ENV.filter(key => !process.env[key]);
-};
+// ============================================================
+// CHECK MISSING SETTINGS
+// ============================================================
 
-// Error messages
-const hint = (err) => {
-  const code = err?.code;
-  const msg = String(err?.message || '');
-
-  if (
-    code === 'EAUTH' ||
-    /535|534|Invalid login|BadCredentials|invalid_grant/i.test(msg)
-  ) {
-    return 'Gmail OAuth2 authentication failed. Check your Client ID, Client Secret and Refresh Token.';
-  }
-
-  if (
-    ['ESOCKET', 'ECONNECTION', 'ETIMEDOUT', 'EDNS'].includes(code) ||
-    /ENOTFOUND|ECONNREFUSED|ETIMEDOUT/i.test(msg)
-  ) {
-    return 'Cannot connect to Gmail. Check your internet connection.';
-  }
-
-  if (code === 'EENVELOPE' || /recipient|invalid.*address/i.test(msg)) {
-    return 'Check the recipient email address.';
-  }
-
-  return 'Check Gmail OAuth2 configuration and server logs.';
-};
-
-// Create Gmail OAuth2 transporter
-const makeTransport = () => {
-  const m = missing();
-
-  if (m.length) {
-    throw new Error('Missing email settings: ' + m.join(', '));
-  }
-
-  return nodemailer.createTransport({
-    service: 'gmail',
-
-    auth: {
-      type: 'OAuth2',
-      user: process.env.SMTP_USER,
-      clientId: process.env.GMAIL_CLIENT_ID,
-      clientSecret: process.env.GMAIL_CLIENT_SECRET,
-      refreshToken: process.env.GMAIL_REFRESH_TOKEN
-    },
-
-    connectionTimeout: 15000,
-    greetingTimeout: 15000,
-    socketTimeout: 20000
-  });
-};
-
-// Verify Gmail connection
-async function status() {
-  const m = missing();
-
-  if (m.length) {
-    console.log('[EMAIL] Missing settings:', m.join(', '));
-
-    return {
-      ok: false,
-      practice: true
-    };
-  }
-
-  let transporter;
-
-  try {
-    transporter = makeTransport();
-
-    await transporter.verify();
-
-    console.log('[EMAIL] SUCCESS: Gmail OAuth2 is ready.');
-
-    return {
-      ok: true,
-      practice: false
-    };
-
-  } catch (err) {
-    console.error('[EMAIL] OAuth2 ERROR:', err.code || 'ERROR');
-    console.error('[EMAIL] REASON:', hint(err));
-
-    return {
-      ok: false,
-      practice: false
-    };
-
-  } finally {
-    if (transporter) transporter.close();
-  }
+function missing() {
+    return REQUIRED_ENV.filter(name => {
+        return !process.env[name];
+    });
 }
 
-// Send OTP email
-async function sendCode(
-  to,
-  username,
-  code,
-  minutes,
-  purpose = 'signup'
-) {
-  const T = TEXTS[purpose] || TEXTS.signup;
-  const m = missing();
+// ============================================================
+// HTML ESCAPE FUNCTION
+// ============================================================
 
-  // Practice mode
-  if (m.length) {
-    console.log('[EMAIL PRACTICE MODE - NO EMAIL SENT]');
-    console.log('Missing settings:', m.join(', '));
-
-    return {
-      sent: false,
-      practice: true
-    };
-  }
-
-  let transporter;
-
-  try {
-    transporter = makeTransport();
-
-    const safeUsername = String(username || 'Player').replace(
-      /[&<>"']/g,
-      ch => ({
+function escapeHtml(value) {
+    return String(value || '').replace(/[&<>"']/g, ch => ({
         '&': '&amp;',
         '<': '&lt;',
         '>': '&gt;',
         '"': '&quot;',
         "'": '&#39;'
-      })[ch]
-    );
-
-    const mailOptions = {
-      from: {
-        name: 'Banana Mystery Vault',
-        address: process.env.SMTP_USER
-      },
-
-      to,
-
-      subject: T.subject,
-
-      text:
-        `Hi ${username || 'Player'},\n\n` +
-        `${T.lead}: ${code}\n\n` +
-        `This code is valid for ${minutes} minutes.\n\n` +
-        `If this was not you, please ignore this email.\n\n` +
-        `Banana Mystery Vault`,
-
-      html: `
-        <div style="
-          font-family: Georgia, serif;
-          max-width: 420px;
-          margin: auto;
-          padding: 24px;
-          border: 2px solid #f7c33c;
-          border-radius: 16px;
-          background: #0b1433;
-          color: #f4ecd8;
-          text-align: center;
-        ">
-          <h2 style="color: #f7c33c;">
-            🍌 Banana Mystery Vault
-          </h2>
-
-          <p>Hi ${safeUsername},</p>
-          <p>${T.lead}:</p>
-
-          <p style="
-            font-size: 32px;
-            letter-spacing: 8px;
-            font-weight: bold;
-            color: #f7c33c;
-          ">
-            ${code}
-          </p>
-
-          <p>This code is valid for ${minutes} minutes.</p>
-
-          <p style="color: #a89bb8;">
-            If this was not you, please ignore this email.
-          </p>
-        </div>
-      `
-    };
-
-    const result = await transporter.sendMail(mailOptions);
-
-    console.log('[EMAIL] OTP email sent successfully.');
-
-    return {
-      sent: true,
-      messageId: result.messageId
-    };
-
-  } catch (err) {
-    console.error('[EMAIL] SEND ERROR:', err.code || 'ERROR');
-    console.error('[EMAIL] REASON:', hint(err));
-
-    throw err;
-
-  } finally {
-    if (transporter) transporter.close();
-  }
+    }[ch]));
 }
 
-// Export functions
+// ============================================================
+// CREATE GMAIL SMTP TRANSPORTER
+// ============================================================
+
+function createTransport() {
+
+    const absent = missing();
+
+    if (absent.length > 0) {
+        throw new Error(
+            'Missing email settings: ' + absent.join(', ')
+        );
+    }
+
+    const port = Number(process.env.SMTP_PORT || 587);
+
+    return nodemailer.createTransport({
+
+        host: process.env.SMTP_HOST || 'smtp.gmail.com',
+
+        port: port,
+
+        secure: port === 465,
+
+        auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASS
+        },
+
+        connectionTimeout: 15000,
+        greetingTimeout: 15000,
+        socketTimeout: 20000
+    });
+}
+
+// ============================================================
+// EMAIL STATUS CHECK
+// ============================================================
+
+async function status() {
+
+    const absent = missing();
+
+    if (absent.length > 0) {
+
+        console.warn(
+            '[EMAIL] Missing settings:',
+            absent.join(', ')
+        );
+
+        return false;
+    }
+
+    const transporter = createTransport();
+
+    try {
+
+        await transporter.verify();
+
+        console.log(
+            '[EMAIL] SUCCESS: Gmail SMTP is ready.'
+        );
+
+        return true;
+
+    } catch (error) {
+
+        console.error(
+            '[EMAIL] SMTP connection failed:',
+            error.message
+        );
+
+        return false;
+
+    } finally {
+
+        transporter.close();
+
+    }
+}
+
+// ============================================================
+// SEND EMAIL VERIFICATION CODE
+// ============================================================
+
+async function sendCode(
+    to,
+    username,
+    code,
+    minutes = 10,
+    purpose = 'signup'
+) {
+
+    // Validate recipient
+    if (
+        !to ||
+        !/^\S+@\S+\.\S+$/.test(String(to))
+    ) {
+        throw new Error(
+            'A valid recipient email address is required.'
+        );
+    }
+
+    // Validate six-digit OTP
+    if (!/^\d{6}$/.test(String(code))) {
+
+        throw new Error(
+            'Verification code must contain exactly 6 digits.'
+        );
+
+    }
+
+    const login = purpose === 'login';
+
+    const safeName = escapeHtml(
+        username || 'Explorer'
+    );
+
+    // Email subject
+    const subject = login
+        ? 'Your Banana Mystery Vault Login Code'
+        : 'Your Banana Mystery Vault Verification Code';
+
+    // Plain text email
+    const text = `
+Hello ${username || 'Explorer'},
+
+Welcome to Banana Mystery Vault!
+
+Your ${login ? 'login' : 'verification'} code is:
+
+${code}
+
+This code expires in ${minutes} minutes.
+
+If you did not request this code, you can ignore this email.
+
+Thank you,
+Banana Mystery Vault Team
+    `;
+
+    // HTML email
+    const html = `
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Banana Mystery Vault</title>
+</head>
+
+<body style="
+    margin:0;
+    padding:25px;
+    background:#f5efe6;
+    font-family:Arial,sans-serif;
+">
+
+<div style="
+    max-width:550px;
+    margin:auto;
+    background:white;
+    padding:30px;
+    border-radius:12px;
+    color:#2b2118;
+">
+
+    <h2 style="
+        color:#8b5e3c;
+        text-align:center;
+    ">
+        🍌 Banana Mystery Vault
+    </h2>
+
+    <h3 style="text-align:center;">
+        ${login ? 'Login Verification' : 'Account Verification'}
+    </h3>
+
+    <p>Hello ${safeName},</p>
+
+    <p>
+        Your one-time verification code is:
+    </p>
+
+    <div style="
+        background:#f7f0e5;
+        padding:20px;
+        text-align:center;
+        border-radius:10px;
+        margin:20px 0;
+    ">
+
+        <span style="
+            font-size:32px;
+            font-weight:bold;
+            letter-spacing:8px;
+            color:#8b5e3c;
+        ">
+            ${code}
+        </span>
+
+    </div>
+
+    <p>
+        This code expires in
+        <strong>${minutes} minutes</strong>.
+    </p>
+
+    <p>
+        If you did not request this code,
+        you can safely ignore this email.
+    </p>
+
+    <hr style="
+        border:0;
+        border-top:1px solid #e5d7c4;
+        margin:25px 0;
+    ">
+
+    <p style="
+        text-align:center;
+        color:#888;
+        font-size:12px;
+    ">
+        Banana Mystery Vault
+    </p>
+
+</div>
+
+</body>
+</html>
+    `;
+
+    // Create transporter
+    const transporter = createTransport();
+
+    try {
+
+        // Send email
+        const info = await transporter.sendMail({
+
+            from:
+                process.env.MAIL_FROM ||
+                `Banana Mystery Vault <${process.env.SMTP_USER}>`,
+
+            to: to,
+
+            subject: subject,
+
+            text: text,
+
+            html: html
+
+        });
+
+        console.log(
+            '[EMAIL] OTP email sent successfully:',
+            info.messageId
+        );
+
+        return {
+            sent: true,
+            practice: false,
+            messageId: info.messageId
+        };
+
+    } catch (error) {
+
+        console.error(
+            '[EMAIL] Sending failed:',
+            error.message
+        );
+
+        throw error;
+
+    } finally {
+
+        transporter.close();
+
+    }
+}
+
+// ============================================================
+// EMAIL CONFIGURATION HINT
+// ============================================================
+
+function hint() {
+
+    if (missing().length > 0) {
+        return 'Gmail SMTP settings are incomplete.';
+    }
+
+    return 'Gmail SMTP settings are configured.';
+}
+
+// ============================================================
+// EXPORT FUNCTIONS
+// ============================================================
+
 module.exports = {
-  sendCode,
-  status,
-  missing,
-  hint
+    sendCode,
+    status,
+    missing,
+    hint
 };
