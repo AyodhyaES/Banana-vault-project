@@ -1,47 +1,160 @@
-// Sends the email verification code.
-// If email is not set up in .env, the code is printed in the server terminal
-// instead ("practice mode") and no real email is sent.
-const nodemailer = (() => {
-  try { return require('nodemailer'); } catch (e) { return null; }   // npm install nodemailer
-})();
+    
+// ============================================================
+// BANANA MYSTERY VAULT
+// Gmail SMTP Email Verification System
+// ============================================================
 
-async function sendCode(to, username, code, minutes) {
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM } = process.env;
+const nodemailer = require('nodemailer');
 
-  // Practice mode: no email settings (or nodemailer not installed)
-  if (!nodemailer || !SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
-    console.log(`[EMAIL PRACTICE MODE] Verification code for ${username} <${to}>: ${code}`);
-    return { sent: false };
-  }
+const REQUIRED_ENV = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS'];
 
-  const port = Number(SMTP_PORT || 587);
-  const transport = nodemailer.createTransport({
-    host: SMTP_HOST,
-    port,
-    secure: port === 465,          // 465 = SSL, 587 = STARTTLS
-    auth: { user: SMTP_USER, pass: SMTP_PASS }
-  });
-
-  await transport.sendMail({
-    from: MAIL_FROM || SMTP_USER,
-    to,
-    subject: 'Your Banana Mystery Vault verification code',
-    text:
-      `Hi ${username},\n\n` +
-      `Your verification code is: ${code}\n\n` +
-      `It works for ${minutes} minutes. If you did not sign up, ignore this email.\n\n` +
-      `Banana Mystery Vault`,
-    html:
-      `<div style="font-family:Georgia,serif;max-width:420px;margin:auto;padding:24px;` +
-      `border:2px solid #f7c33c;border-radius:16px;background:#0b1433;color:#f4ecd8;text-align:center">` +
-      `<h2 style="color:#f7c33c;margin:0 0 8px">🍌 Banana Mystery Vault</h2>` +
-      `<p>Hi ${username}, your verification code is:</p>` +
-      `<p style="font-size:2rem;letter-spacing:.3em;font-weight:bold;color:#f7c33c;margin:12px 0">${code}</p>` +
-      `<p style="color:#a89bb8;font-size:.9rem">It works for ${minutes} minutes.<br>` +
-      `If you did not sign up, ignore this email.</p></div>`
-  });
-
-  return { sent: true };
+function missing() {
+    return REQUIRED_ENV.filter(name => !process.env[name]);
 }
 
-module.exports = { sendCode };
+// ============================================================
+// HTML ESCAPE FUNCTION
+// ============================================================
+
+function escapeHtml(value) {
+    return String(value || '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;"'
+    }[ch]));
+}
+
+// ============================================================
+// CREATE GMAIL SMTP TRANSPORTER
+// ============================================================
+
+function createTransport() {
+
+    const absent = missing();
+
+    if (absent.length > 0) {
+        throw new Error('Missing email settings: ' + absent.join(', '));
+    }
+
+    const port = Number(process.env.SMTP_PORT || 587);
+
+    return nodemailer.createTransport({
+        host: process.env.SMTP_HOST || 'smtp.gmail.com',
+        port: Number(process.env.SMTP_PORT || 587),
+        secure: false,
+        requireTLS: true,
+
+        auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASS
+        },
+        tls: { minVersion: 'TLSv1.2' },
+        connectionTimeout: 30000,
+        greetingTimeout: 30000,
+        socketTimeout: 30000
+    });
+}
+
+// ============================================================
+// EMAIL STATUS CHECK
+// ============================================================
+
+async function status() {
+
+    const absent = missing();
+
+    if (absent.length > 0) {
+        console.warn('[EMAIL] Missing settings:', absent.join(', '));
+        return false;
+    }
+
+    const transporter = createTransport();
+
+    try {
+
+        await transporter.verify();
+        console.log('[EMAIL] SUCCESS: Gmail SMTP is ready.');
+        return true;
+
+    } catch (error) {
+        console.error('[EMAIL] SMTP connection failed:', error.message);
+        return false;
+
+    } finally {
+
+        transporter.close();
+
+    }
+}
+
+// ============================================================
+// SEND EMAIL VERIFICATION CODE
+// ============================================================
+
+async function sendCode(to, username, code, minutes = 10, purpose = 'signup') {
+    if (!to || !/^\S+@\S+\.\S+$/.test(String(to))) {
+        throw new Error('A valid recipient email address is required.');
+    }
+
+    // Validate six-digit OTP
+    if (!/^\d{6}$/.test(String(code))) {
+
+        throw new Error(
+            'Verification code must contain exactly 6 digits.'
+        );
+
+    }
+
+    const login = purpose === 'login';
+    const safeName = escapeHtml(username || 'Explorer');
+    const subject = login
+        ? 'Your Banana Mystery Vault Login Code'
+        : 'Your Banana Mystery Vault Verification Code';
+
+    const text = `Hello ${username || 'Explorer'},\n\nYour ${login ? 'login' : 'verification'} code is: ${code}\n\nThis code expires in ${minutes} minutes.`;
+
+    // HTML email
+    const html = `
+        <div style="font-family:sans-serif;max-width:600px;margin:auto">
+            <h2 style="color:#f7c33c">🍌 Banana Mystery Vault</h2>
+            <p><b>${login ? 'Login Verification' : 'Account Verification'}</b></p>
+            <p>Hello ${safeName},</p>
+            <p>Your one-time verification code is:</p>
+            <h1 style="letter-spacing:5px;background:#f7c33c;color:#000;padding:20px;text-align:center">${code}</h1>
+            <p>This code expires in <b>${minutes} minutes</b>.</p>
+        </div>
+    `;
+
+    // Create transporter
+    const transporter = createTransport();
+
+    try {
+
+        // Send email
+        const info = await transporter.sendMail({
+            from: process.env.MAIL_FROM || `Banana Mystery Vault <${process.env.SMTP_USER}>`,
+            to: to,
+
+            subject: subject,
+
+            text: text,
+
+            html: html
+
+        });
+        console.log('[EMAIL] OTP email sent successfully:', info.messageId);
+        return { sent: true, practice: false, messageId: info.messageId };
+    } catch (error) {
+        console.error('[EMAIL] Sending failed:', error.message);
+        throw error;
+
+    } finally {
+
+        transporter.close();
+
+    }
+}
+
+module.exports = { sendCode, status, missing };

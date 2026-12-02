@@ -1,4 +1,15 @@
+/* =====================================================================
+   APIs used in this project
+   1. Banana API (https://marcconrad.com/uob/banana/doc.php) - interoperability.
+      The Express server (banana.js) calls it, keeps the solution secret and sends
+      this script only { id, imageUrl }. See loadPuzzle(), submit() and hint().
+   2. Web Audio API (built into the browser) - AudioContext, oscillators and gain
+      nodes make the banana win sound and the other sound effects.
+      See ac(), tone() and winSound().
+   ===================================================================== */
+
 // Banana Mystery Vault - game logic (pages, puzzles, timer, sound, login, MongoDB sync)
+console.info('Banana Mystery Vault front-end v4: email code login (demo mode when there is no server)');
 // Image path configuration
 const IMG2={
     land:"images/land.jpg",
@@ -28,7 +39,7 @@ const save=()=>{try{localStorage.setItem('bmv2',JSON.stringify(DB))}catch(e){}sy
 const U=()=>DB.users[DB.cur];
 
 //Page Navigation
-const go=h=>{location.hash=h};
+const go=h=>{S.tf=null;S.vf=null;S.tfSetup=null;S.tfOff=false;location.hash=h};
 
 //Game level congiguarion 
 const LV=[
@@ -402,6 +413,7 @@ const pages={
                     :''
                 }
             </div>
+            ${S.api?securityCard(u):''}
         `;
     },
     
@@ -553,7 +565,7 @@ const pages={
             rev=Math.floor(S.solved/l.per),
             
             bn=`
-                <div class="banner" 
+                <div class="banner sm" 
                 style="background-image:linear-gradient(#0000,#0d0a14f0),url(${IMG.l[l.n-1]})">
                 
                 <h3>Level ${l.n} — ${l.name}</h3>
@@ -623,33 +635,7 @@ const pages={
                 </div>
             `;
             //Main gameplay screen
-            let h=`
-                <div class="card">
-                    ${bn}
-                    ${stats()}
-                <div class="prog" style="margin-top:10px">
-                    <div style="width:${S.solved/l.total*100}%"></div>
-                </div>
-                
-                <small>Solved ${S.solved} / ${l.total} 
-                · Time <b id="el">${fmt(S.el||0)}</b>
-                </small>
-                
-                ${S.phase=='puzzle'?`
-                    <div style="display:flex;align-items:center;gap:10px;margin-top:8px">
-                        <span>Time left</span>
-                        
-                        <b id="tm" style="color:var(--gold);min-width:3ch">
-                        ${fmt(Math.max(S.t??TLIM,0))}
-                        </b>
-
-                        <div class="prog" style="flex:1">
-                            <div id="tb" 
-                                style="width:${Math.max(S.t??TLIM,0)/TLIM*100}%">
-                            </div>
-                        </div>
-                    </div>
-                `:''}
+            const pinHTML=`
                 <div class="pin">
                     ${S.pin.map((_,i)=>`
                         <div class="slot ${i<rev?'on':''}">
@@ -657,27 +643,66 @@ const pages={
                         </div>
                     `).join('')}
                 </div>
+            `,
+            solvedHTML=`
+                <small class="solved">Solved ${S.solved} / ${l.total}
+                · Time <b id="el">${fmt(S.el||0)}</b></small>
+                <div class="prog thin">
+                    <div style="width:${S.solved/l.total*100}%"></div>
+                </div>
+            `,
+            puzzle=S.phase=='puzzle';
+
+            // The puzzle, the countdown and the answer box are all on one screen
+            let h=`
+                <div class="card play">
+                    ${puzzle?`
+                        <div class="play-head">
+                            <h3>Level ${l.n} — ${l.name}</h3>
+                            <button class="ghost sm" onclick="go('dashboard')">← Dashboard</button>
+                        </div>
+                    `:bn}
+                    <div class="play-top">
+                        ${stats()}
+                        ${puzzle?`
+                            <div class="timebox">
+                                <span>⏱ Time left</span>
+                                <b id="tm">${fmt(Math.max(S.t??TLIM,0))}</b>
+                                <div class="prog">
+                                    <div id="tb" style="width:${Math.max(S.t??TLIM,0)/TLIM*100}%"></div>
+                                </div>
+                            </div>
+                        `:''}
+                    </div>
+                    ${solvedHTML}
             `;
+            if(!puzzle)h+=pinHTML;
             //Puzzle phase
             if(S.phase=='puzzle')
                 h+=`
-                    ${puzHTML()}
-                    ${S.hintTxt?`
-                        <div class="center">${S.hintTxt}</div>
-                    `:''}
-                    <input 
-                        id="ans" 
-                        type="number" 
-                        inputmode="numeric" 
-                        placeholder="Your answer" 
-                        onkeydown="if(event.key=='Enter')submit()"
-                    >
-                    <div class="row c">
-                        <button onclick="submit()">Submit</button>
-                        <button class="ghost" onclick="hint()">
-                            💡 Hint (free or 5 <i class=co></i>)
-                        </button><button class="ghost" onclick="buyLife()">
-                            ❤️ Life (20 <i class=co></i>)</button>
+                    <div class="play-grid">
+                        <div class="play-left">${puzHTML()}</div>
+                        <div class="play-right">
+                            ${pinHTML}
+                            ${S.hintTxt?`<div class="center">${S.hintTxt}</div>`:''}
+                            <input
+                                id="ans"
+                                type="number"
+                                inputmode="numeric"
+                                placeholder="Your answer"
+                                onkeydown="if(event.key=='Enter')submit()"
+                            >
+                            <div class="row c">
+                                <button onclick="submit()">Submit</button>
+                                <button class="ghost" onclick="hint()">
+                                    💡 Hint <span class="cost">(free or 5 <i class=co></i>)</span>
+                                </button>
+                                <button class="ghost" onclick="buyLife()">
+                                    ❤️ Life <span class="cost">(20 <i class=co></i>)</span>
+                                </button>
+                            </div>
+                            <div class="msg" id="msg">${S.msg}</div>
+                        </div>
                     </div>
                 `;
                 // Treasure chest phase
@@ -712,11 +737,10 @@ const pages={
                         </div>
                     `;
                 }
-                return h+`
+                return h+(puzzle?'':`
                     <div class="msg" id="msg">${S.msg}</div>
-                        ${back}
-                    </div>
-                `;
+                    ${back}
+                `)+`</div>`;
             }
 };
 
@@ -818,10 +842,42 @@ pages.home=c=>`
 `;
 
 /* ---- LOGIN PAGE ---- */
-pages.login=()=>`
+// Second step of the login: the 6-digit code from the authenticator app
+const loginCodeStep=()=>`
     <section class="scene" ${bg(0,IMG2.login)}>
         <div class="gc">
             <img class="crest" src="${IMG2.crest}" alt="">
+            <h2 class="script">Email Verification</h2>
+            <p style="margin:0 0 8px">
+                Enter the 6-digit code sent to <b>${S.tf.email||'your registered email address'}</b>.
+            </p>
+            ${fld(
+                '✉️',
+                'code',
+                '6-digit email code',
+                'text',
+                `inputmode="numeric" maxlength="6" autocomplete="one-time-code" onkeydown="if(event.key=='Enter')login2fa()"`
+            )}
+            <button class="wide" onclick="login2fa()">
+                ✔ Verify and Login
+            </button>
+            <button class="ghost wide" onclick="useEmailCode()">
+                Resend email code
+            </button>
+            <button class="ghost wide" onclick="cancel2fa()">
+                ← Back
+            </button>
+            <small>The code expires after 5 minutes. You may need to wait 60 seconds before requesting another code.</small>
+            <div class="msg" id="msg">${S.msg||''}</div>
+        </div>
+    </section>
+`;
+
+pages.login=()=>S.tf?loginCodeStep():S.vf?verifyStep():`
+    <section class="scene" ${bg(0,IMG2.login)}>
+        <div class="gc">
+            <img class="crest" src="${IMG2.crest}" alt="">
+            ${stepsHTML(1)}
             <h2 class="script">Welcome Back!</h2>
             <p style="margin:0 0 8px">
                 Login to continue your adventure
@@ -861,7 +917,7 @@ pages.login=()=>`
 
 /* -------- REGISTRATION PAGE -------- */
 
-pages.register = () => `
+pages.register = () => S.vf ? verifyStep() : `
     <section class="scene" ${bg(0, IMG2.reg)}>
         <div class="gc">
 
@@ -872,6 +928,8 @@ pages.register = () => `
             <p>Join the Banana Mystery Vault adventure!</p>
 
             ${fld('👤', 'un', 'Username', 'text')}
+
+            ${S.api?fld('✉️', 'em', 'Email address', 'email'):''}
 
             ${fld('🔒', 'pw', 'Password', 'password')}
 
@@ -916,7 +974,7 @@ async function loadPuzzle(){
 
     try{
         // Request a puzzle from the backend API
-        const r=await fetch('/api/puzzle');
+        const r=await fetch('/api/puzzle',{credentials:'same-origin'});
         
          // Check whether the API request was successful
         if(!r.ok){
@@ -987,6 +1045,7 @@ async function submit(){
         try{
             const r=await fetch('/api/answer',{   // Send the answer to the backend API
                 method:'POST',
+                credentials:'same-origin',
                 headers:{
                     'Content-Type':'application/json'
                 },
@@ -997,6 +1056,10 @@ async function submit(){
             });
             
              // Get the correctness result
+            if(!r.ok){
+                const err=await r.json().catch(()=>({}));
+                return toast(err.error||'The puzzle check failed. Please try again.','bad');
+            }
             ok=(await r.json()).correct
         }catch(e){
             return toast('Could not reach the server.','bad') // Display an error if the server is unavailable
@@ -1062,7 +1125,7 @@ async function hint(){
         );
         if(S.p.id){  // Get a hint from the backend API
             try{
-                S.hintTxt='💡 '+(await(await fetch('/api/hint?id='+S.p.id)).json()).hint   // Display the received hint
+                S.hintTxt='💡 '+(await(await fetch('/api/hint?id='+encodeURIComponent(S.p.id),{credentials:'same-origin'})).json()).hint   // Display the received hint
             }catch(e){
                 S.hintTxt='💡 Hint unavailable.' // Display a fallback message if an error occurs
             }
@@ -1309,27 +1372,6 @@ function startLevel(n){
     loadPuzzle();  // Load the first puzzle
 }
 
-/*------------------- BANANA API PUZZLE ---------*/
-// Banana API: returns { question: <image url>, solution: <digit> }
-const BANANA_URL='https://marcconrad.com/uob/banana/api.php?out=json';
-
-async function fetchBanana(){
-    const ctl=new AbortController();
-    const to=setTimeout(()=>ctl.abort(),6000);   // do not wait forever
-    try{
-        const r=await fetch(BANANA_URL+'&t='+Date.now(),{signal:ctl.signal});
-        if(!r.ok)throw 0;
-        const d=await r.json();
-        const ans=Number(d.solution);
-        if(!d.question||!Number.isInteger(ans))throw 0;
-        return{
-            img:String(d.question).replace(/^http:/,'https:'),
-            ans,
-            banana:true
-        };
-    }finally{clearTimeout(to)}
-}
-
 /*------------------- LOAD A PUZZLE---------*/
 async function loadPuzzle(){
     S.p=null; // Clear the current puzzle
@@ -1338,20 +1380,15 @@ async function loadPuzzle(){
     render(); // Display the puzzle loading state
 
     try{
-        // 1) Your own backend, if it is running
-        const r=await fetch('/api/puzzle');
+        // Banana API puzzle through the Express server (the server keeps the solution)
+        const r=await fetch('/api/puzzle',{credentials:'same-origin'});
         if(!r.ok)throw 0;
         const d=await r.json();
         if(!d.id||!d.imageUrl)throw 0;
         S.p={id:d.id,img:d.imageUrl};
     }catch(e){
-        try{
-            // 2) The Banana API directly
-            S.p=await fetchBanana();
-        }catch(e2){
-            // 3) Local puzzle if both fail
-            S.p=makePuzzle(S.lvl.n);
-        }
+        // If the API cannot be reached, use a local practice puzzle
+        S.p=makePuzzle(S.lvl.n);
     }
     S.t=TLIM; // Set the countdown to 45 seconds
     render(); // Display the loaded puzzle
@@ -1861,6 +1898,7 @@ function syncUp(){
         // Send player progress to the backend using a PUT request
         fetch('/api/progress',{
             method:'PUT',
+            credentials:'same-origin',
             headers:{
                 'Content-Type':'application/json'
             },
@@ -1882,6 +1920,7 @@ function syncUp(){
 const apiPost=async(url,body)=>{
     const r=await fetch(url,{
         method:'POST',
+        credentials:'same-origin',
         headers:{
             'Content-Type':'application/json'
         },
@@ -1904,7 +1943,7 @@ function logout(){
 
     // Send a logout request to the backend if the API is enabled.
     if(S.api)
-        fetch('/api/logout',{method:'POST'}).catch(()=>{});
+        fetch('/api/logout',{method:'POST',credentials:'same-origin'}).catch(()=>{});
 
     // Clear the current player from the local state.
     DB.cur=null;
@@ -1920,7 +1959,7 @@ async function loadBoard(){
 
     // Request leaderboard information from the server.
     try{
-        const r=await fetch('/api/leaderboard');
+        const r=await fetch('/api/leaderboard',{credentials:'same-origin'});
         if(r.ok){
             S.lb=(await r.json()).players // Store the players returned by the server.
             render()
@@ -2026,6 +2065,213 @@ function pickAv(i){
 )}
 
 // Handles player login.
+/* ---------- Email verification at sign-up ---------- */
+
+// "alex@gmail.com" -> "a***@gmail.com"
+const maskEm=e=>String(e||'').replace(/^(.)[^@]*(@.*)$/,'$1***$2');
+// A random 6-digit code for DEMO mode (no server, so nothing can be emailed)
+const demoCode=()=>String(R(100000,999999));
+
+// Simple email check (same rule as the server)
+const EMAIL_OK=e=>/^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(e)&&e.length<=254;
+
+// Screen where the player types the 6-digit code from the email
+const verifyStep=()=>`
+    <section class="scene" ${bg(0,IMG2.reg)}>
+        <div class="gc">
+            <img class="crest" src="${IMG2.crest}" alt="">
+            <h2 class="script">Check Your Email</h2>
+            ${S.vf.explorerId?`
+                <div class="idprev" style="justify-content:center">
+                    ${avatar(S.vf.avatar|0,54)}
+                    <div>
+                        <small>YOUR EXPLORER ID</small>
+                        <div class="idno">${S.vf.explorerId}</div>
+                    </div>
+                </div>
+            `:''}
+            ${S.vf.practice?`<div class="note-warn">⚠ Practice mode: no email was sent.
+                The code is printed in the server terminal.</div>`:''}
+            ${S.vf.demo?`<div class="note-warn">🧪 Demo mode (no server): an email cannot be sent,
+                so your code is shown here: <b>${S.vf.demo.code}</b><br>
+                On the real server the code is emailed.</div>`:''}
+            <p style="margin:0 0 8px">
+                ${S.vf.fromLogin
+                    ?`Your email is not verified yet.<br>Press “Send a new code”, then check <b>${S.vf.email}</b>`
+                    :`We sent a 6-digit code to<br><b>${S.vf.email}</b>`}
+            </p>
+            ${fld(
+                '✉️',
+                'vcode',
+                '6-digit code',
+                'text',
+                `inputmode="numeric" maxlength="6" autocomplete="one-time-code" onkeydown="if(event.key=='Enter')verifyEmail()"`
+            )}
+            <button class="wide" onclick="verifyEmail()">
+                ✔ Verify and Continue
+            </button>
+            <button class="ghost wide" onclick="resendCode()">
+                Send a new code
+            </button>
+            <button class="ghost wide" onclick="cancelVerify()">
+                ← Back
+            </button>
+            <small>The code works for 10 minutes</small>
+            <div class="msg" id="msg">${S.msg}</div>
+        </div>
+    </section>
+`;
+
+// Sends the code to the server; on success the player is logged in
+async function verifyEmail(){
+    const code=($('vcode').value||'').replace(/\s/g,'');
+    if(!/^\d{6}$/.test(code))
+        return toast('Enter the 6-digit code.','bad');
+    if(S.vf.demo){                                   // DEMO mode: check the code here
+        const d=S.vf.demo;
+        if(Date.now()>d.sentAt+600000)
+            return toast('That code has expired. Press Send a new code.','bad');
+        if(code!==d.code)
+            return toast('Wrong code.','bad');
+        const v=S.vf,key=v.u.toLowerCase();
+        DB.users[key]={
+            username:v.u,name:v.u,key,
+            explorerId:v.explorerId,
+            avatar:v.avatar,
+            joined:Date.now(),
+            pw:btoa(v.pw),
+            email:d.email,
+            coins:20,lives:3,score:0,hints:1,
+            keys:[],unlocked:1,done:[]
+        };
+        DB.cur=key;
+        save();
+        S.vf=null;
+        S.msg='';
+        go('dashboard');
+        return render();
+    }
+    try{
+        const{ok,d}=await apiPost('/api/verify-email',{
+            username:S.vf.u,
+            password:S.vf.pw,
+            code
+        });
+        if(!ok||!d.user)
+            return toast(d.error||'Wrong code.','bad');
+        S.vf=null;
+        finishLogin(d.user);
+    }catch(x){
+        toast('Could not reach the server.','bad')
+    }
+}
+
+// Asks the server to email a new code
+async function resendCode(){
+    if(S.vf.demo){                                   // DEMO mode: make a new code here
+        const wait=Math.ceil((S.vf.demo.sentAt+60000-Date.now())/1000);
+        if(wait>0)
+            return toast(`Please wait ${wait} seconds before asking for a new code.`,'bad');
+        S.vf.demo.code=demoCode();
+        S.vf.demo.sentAt=Date.now();
+        render();
+        return toast('A new demo code was made ✉️','good');
+    }
+    try{
+        const{ok,d}=await apiPost('/api/resend-code',{
+            username:S.vf.u,
+            password:S.vf.pw
+        });
+        if(!ok)
+            return toast(d.error||'Could not send a new code.','bad');
+        S.vf.fromLogin=false;
+        S.vf.practice=!!d.practice;
+        render();
+        toast('A new code was sent ✉️','good');
+    }catch(x){
+        toast('Could not reach the server.','bad')
+    }
+}
+
+function cancelVerify(){
+    S.vf=null;
+    S.msg='';
+    render();
+}
+
+/* ---------- Two-step login: set up / turn off (dashboard) ---------- */
+
+// The "Security" card on the dashboard
+const securityCard=u=>`
+    <h2>Security</h2>
+    <div class="card">
+        <h3 style="margin-top:0">Email two-step verification</h3>
+        <p>
+            <b class="good">${u.hasEmail?'ON':'Unavailable'}</b><br>
+            ${u.hasEmail
+                ?`A one-time 6-digit code is required after your password at every login. The code is sent to <b>${u.emailMasked||'your registered email address'}</b> and expires after 5 minutes.`
+                :'This account does not have a verified email address, so email verification is unavailable.'}
+        </p>
+    </div>
+`;
+
+/* ---------- Two-factor login (authenticator app code) ---------- */
+
+// Saves the logged-in player and opens the dashboard.
+function finishLogin(user){
+    const m=mk(user);
+    DB.users[m.key]=m; // Stores the player information locally.
+    DB.cur=m.key; // Sets the current logged-in player.
+    save(); // Saves the updated local data.
+    S.msg='';
+    S.tf=null;
+    go('dashboard');
+    render();
+}
+
+// Requests a fresh login code. The server checks the password and resend limit.
+async function useEmailCode(){
+    if(!S.tf)return;
+    try{
+        const{ok,d}=await apiPost('/api/login/email-code',{
+            username:S.tf.u,
+            password:S.tf.pw
+        });
+        if(!ok)return toast(d.error||'Could not send a new code.','bad');
+        S.tf.email=d.email||S.tf.email;
+        S.msg='A new code was sent to your email address.';
+        render();
+    }catch(e){
+        toast('Could not reach the server.','bad');
+    }
+}
+
+// Second login step: verifies the emailed 6-digit code.
+async function login2fa(){
+    const code=($('code').value||'').replace(/\s/g,'');
+    if(!/^\d{6}$/.test(code))
+        return toast('Enter the 6-digit code.','bad');
+    try{
+        const{ok,d}=await apiPost('/api/login',{
+            username:S.tf.u,
+            password:S.tf.pw,
+            code
+        });
+        if(!ok||!d.user)
+            return toast(d.error||'Wrong code. Try the newest one.','bad');
+        finishLogin(d.user);
+    }catch(x){
+        toast('Could not reach the server.','bad')
+    }
+}
+
+// Goes back to the normal login form.
+function cancel2fa(){
+    S.tf=null;
+    S.msg='';
+    render();
+}
+
 async function login(){
     // Gets the username and password entered by the player.
     const u=$('un').value.trim(),
@@ -2039,22 +2285,25 @@ async function login(){
                 username:u,
                 password:pw
             });
+            // Email not verified yet: show the "Check Your Email" screen.
+            if(d&&d.verify){
+                S.vf={u,pw,email:d.email,fromLogin:true};
+                S.msg='';
+                return render();
+            }
             // Displays an error if login is unsuccessful.
             if(!ok)
                 return toast(
                             d.error||'Invalid username or password.',
                             'bad'
                         );
-                         // Prepares the player data returned by the backend.
-                         const m=mk(d.user);
-                         DB.users[m.key]=m; // Stores the player information locally.
-                         DB.cur=m.key; // Sets the current logged-in player.
-                         save(); // Saves the updated local data.
-                         S.msg='';
-
-                          // Navigates to the dashboard and refreshes the screen.
-                         go('dashboard');
-                         render();
+                         // Two-factor login: the password was right, now ask for the code.
+                         if(d.twoFactor&&!d.user){
+                            S.tf={u,pw,email:d.email||'your registered email address',sent:!!d.sent};
+                            S.msg='';
+                            return render();
+                         }
+                         finishLogin(d.user);
                         }catch(x){
                             // Displays an error if the server cannot be reached.
                             toast('Could not reach the server.','bad')
@@ -2066,6 +2315,19 @@ async function login(){
                      // Checks whether the player exists and the password matches.
                      if(!x||x.pw!==btoa(pw))
                         return toast('Invalid username or password.','bad');
+                    // DEMO mode (no server): accounts with an email get step 2, and the
+                    // code is shown on the screen because nothing can be emailed.
+                    if(x.email){
+                        S.tf={
+                            u,pw,
+                            email:maskEm(x.email),
+                            sent:true,
+                            sentAt:Date.now(),
+                            demo:{code:demoCode(),key}
+                        };
+                        S.msg='';
+                        return render();
+                    }
                     DB.cur=key; // Sets the current logged-in player.
                     save();
                     S.msg=''; // Clears previous messages.
@@ -2109,7 +2371,7 @@ function board(){
     async function init(){
         try{
              // Checks whether the backend server is available.
-            const h=await fetch('/api/health');
+            const h=await fetch('/api/health',{credentials:'same-origin'});
             if(!h.ok)return;
             
             // Reads the health-check response
@@ -2120,9 +2382,10 @@ function board(){
 
              // Enables backend API mode.
             S.api=true;
+            S.apiChecked=true;
             
             // Requests the currently authenticated player's information.
-            const r=await fetch('/api/me');
+            const r=await fetch('/api/me',{credentials:'same-origin'});
             
             if(r.ok){
 
@@ -2142,6 +2405,10 @@ function board(){
         }catch(e){
              // Handles connection or request errors.
             toast('An error occurred while initializing the application.','bad');
+        }finally{
+            // The server check is finished (server up or down).
+            S.apiChecked=true;
+            if(!S.api&&(location.hash||'')=='#register')ensurePreviewId();
         }
     }
 // Handles new player registration.
@@ -2157,6 +2424,11 @@ async function register(){
                 'Username must be 3 to 16 letters, numbers or _ .',
                 'bad'
             );
+    // Email address (needed only when the server is running)
+    const em=S.api?($('em').value||'').trim():'';
+    if(S.api&&!EMAIL_OK(em))
+        return toast('Please enter a valid email address.','bad');
+
     if(p.length<8)
         // Checks whether the password contains at least 8 characters.
         return toast('Password needs 8+ characters.','bad');
@@ -2176,6 +2448,7 @@ async function register(){
         try{ // Sends registration details to the backend.
             const{ok,d}=await apiPost('/api/register',{
                 username:u,
+                email:em,
                 password:p,
                 avatar:S.av|0
             });
@@ -2184,14 +2457,14 @@ async function register(){
                     d.error||'Could not create the account.',
                     'bad'
                 );
-                const m=mk(d.user); // Prepares the registered player information.
-                DB.users[m.key]=m; // Stores the player information locally.
-                DB.cur=m.key; // Sets the newly registered player as the current player.
-                save(); // Saves the updated local data.
-                
-                // Opens the dashboard.
-                go('dashboard');
-                render();
+                // The server emailed a code: ask for it before the account is active.
+                if(d.verify){
+                    S.vf={u,pw:p,email:d.email};
+                    S.msg='';
+                    return render();
+                }
+                S.preId=null;
+                finishLogin(d.user); // Server without email verification: log in directly.
             }catch(x){  // Handles server connection errors.
                 toast('Could not reach the server.','bad')
             }
@@ -2295,7 +2568,16 @@ function render(){
      // Automatically focuses on an input field on larger screens.
     const f=$('ans')||$('pinin')||$('un');
     if(f&&innerWidth>700)f.focus();
-}
+    const ob=document.querySelector('.otp-box');
+    if(ob&&innerWidth>700)ob.focus();
+
+    // Login code screen: live countdowns
+    if(p=='login'&&S.tf&&ob){
+        otpTick();
+        if(!S.otpTimer)S.otpTimer=setInterval(otpTick,1000);
+    }
+
+    
 // Handles browser back and forward navigation.
 addEventListener('hashchange',()=>{
     S.msg='';   // Clears previous messages.
@@ -2309,4 +2591,6 @@ addEventListener('hashchange',()=>{
 
 
 render();
-init();
+init();// Register page: show the unique Explorer ID
+    if(p=='register'&&!S.vf)ensurePreviewId();
+}
