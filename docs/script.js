@@ -2577,9 +2577,7 @@ function render(){
         if(!S.otpTimer)S.otpTimer=setInterval(otpTick,1000);
     }
 
-    // Register page: show the unique Explorer ID
-    if(p=='register'&&!S.vf)ensurePreviewId();
-}
+    
 // Handles browser back and forward navigation.
 addEventListener('hashchange',()=>{
     S.msg='';   // Clears previous messages.
@@ -2593,4 +2591,6 @@ addEventListener('hashchange',()=>{
 
 
 render();
-init();
+init();// Register page: show the unique Explorer ID
+    if(p=='register'&&!S.vf)ensurePreviewId();
+}
