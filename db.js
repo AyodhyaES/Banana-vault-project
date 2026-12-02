@@ -1,15 +1,25 @@
-// MongoDB connection and Player model
+
+// ============================================================
+// BANANA MYSTERY VAULT - MongoDB CONNECTION AND PLAYER MODEL
+// ============================================================
+
 const mongoose = require('mongoose');
 
+// MongoDB connection
 const uri =
   process.env.MONGODB_URI ||
   'mongodb://127.0.0.1:27017/banana_vault';
 
 mongoose.connect(uri)
-  .then(() => console.log('MongoDB connected'))
-  .catch(err => console.error('MongoDB connection failed:', err.message));
+  .then(() => console.log('[DATABASE] MongoDB connected successfully.'))
+  .catch(error =>
+    console.error('[DATABASE] MongoDB connection failed:', error.message)
+  );
 
+// Player schema
 const userSchema = new mongoose.Schema({
+
+  // Account information
   username: {
     type: String,
     required: true,
@@ -40,38 +50,116 @@ const userSchema = new mongoose.Schema({
     max: 5
   },
 
-  // Two-factor login (authenticator app, TOTP)
-  twoFactorSecret: { type: String, default: '' },
-  twoFactorEnabled: { type: Boolean, default: false },
-  twoFactorLastStep: { type: Number, default: 0 },   // stops a code being used twice
+  // Registered email
+  email: {
+    type: String,
+    trim: true,
+    lowercase: true,
+    maxlength: 254
+  },
 
-  // Email verification (accounts made before this feature count as verified)
-  email: { type: String, trim: true, maxlength: 254 },
-  emailKey: { type: String },                          // lower-case copy for lookups
-  emailVerified: { type: Boolean, default: true },
-  emailCodeHash: { type: String, default: '' },        // the code is saved scrambled
-  emailCodeExpires: { type: Number, default: 0 },
-  emailCodeTries: { type: Number, default: 0 },
-  emailCodeSentAt: { type: Number, default: 0 },
+  emailKey: {
+    type: String,
+    lowercase: true
+  },
 
-  coins: { type: Number, default: 20 },
-  lives: { type: Number, default: 3 },
-  score: { type: Number, default: 0 },
-  hints: { type: Number, default: 1 },
+  // Email verification
+  emailVerified: {
+    type: Boolean,
+    default: false
+  },
 
-  keys: { type: [String], default: [] },
-  unlocked: { type: Number, default: 1 },
-  done: { type: [Number], default: [] },
+  emailCodeHash: {
+    type: String,
+    default: ''
+  },
+
+  emailCodeExpires: {
+    type: Number,
+    default: 0
+  },
+
+  emailCodeTries: {
+    type: Number,
+    default: 0
+  },
+
+  emailCodeSentAt: {
+    type: Number,
+    default: 0
+  },
+
+  // Login two-factor authentication
+  emailOtpHash: {
+    type: String,
+    default: ''
+  },
+
+  emailOtpExpires: {
+    type: Number,
+    default: 0
+  },
+
+  emailOtpTries: {
+    type: Number,
+    default: 0
+  },
+
+  emailOtpSentAt: {
+    type: Number,
+    default: 0
+  },
+
+  // Player progress
+  coins: {
+    type: Number,
+    default: 20
+  },
+
+  lives: {
+    type: Number,
+    default: 3
+  },
+
+  score: {
+    type: Number,
+    default: 0
+  },
+
+  hints: {
+    type: Number,
+    default: 1
+  },
+
+  keys: {
+    type: [String],
+    default: []
+  },
+
+  unlocked: {
+    type: Number,
+    default: 1
+  },
+
+  done: {
+    type: [Number],
+    default: []
+  },
 
   best: {
     type: mongoose.Schema.Types.Mixed,
     default: {}
   }
 
-}, { timestamps: true });
+}, {
+  timestamps: true
+});
 
-// Unique username, ignoring uppercase/lowercase differences.
-// Partial index allows older records without usernameKey to remain.
+// ============================================================
+// DATABASE INDEXES
+// ============================================================
+
+// Unique usernames, ignoring uppercase/lowercase differences
 userSchema.index(
   { usernameKey: 1 },
   {
@@ -82,7 +170,7 @@ userSchema.index(
   }
 );
 
-// Unique email address, ignoring uppercase/lowercase differences.
+// Unique email addresses, ignoring uppercase/lowercase differences
 userSchema.index(
   { emailKey: 1 },
   {
@@ -93,19 +181,39 @@ userSchema.index(
   }
 );
 
-// Sign-ups that are never verified are deleted automatically after 24 hours.
+// Unique Explorer IDs
 userSchema.index(
-  { createdAt: 1 },
+  { explorerId: 1 },
+  { unique: true }
+);
+
+// Automatically remove unverified registrations after 24 hours.
+// verificationCreatedAt is set when a new account is registered.
+userSchema.add({
+  verificationCreatedAt: {
+    type: Date,
+    default: null
+  }
+});
+
+userSchema.index(
+  { verificationCreatedAt: 1 },
   {
     expireAfterSeconds: 24 * 60 * 60,
-    partialFilterExpression: { emailVerified: false }
+    partialFilterExpression: {
+      emailVerified: false,
+      verificationCreatedAt: { $type: 'date' }
+    }
   }
 );
 
-// Every Explorer ID must be unique.
-userSchema.index({ explorerId: 1 }, { unique: true });
+// ============================================================
+// PLAYER MODEL
+// ============================================================
+
+const User = mongoose.model('User', userSchema);
 
 module.exports = {
   mongoose,
-  User: mongoose.model('User', userSchema)
+  User
 };

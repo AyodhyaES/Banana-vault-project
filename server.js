@@ -1,95 +1,313 @@
-// Banana Mystery Vault - Express server (needs Node 18+)
-// Interoperability: this server calls Marc Conrad's Banana API and keeps the solutions private.
-require('dotenv').config();   // loads settings from the .env file
-const express = require('express'), //Creates the backend server and API routes.
-  path = require('path'), //Handles file and folder paths.
-  banana = require('./banana');//Imports your Banana API and puzzle-checking functions.
-const app = express();//Creates the Express application.
 
-//Middleware configuration
-app.use(express.json()); //reads JSON data sent by the frontend.
-app.use(require('cookie-parser')()); //reads cookies from incoming requests.
-app.use(express.static(path.join(__dirname, 'public'))); //serves frontend files from the public folder.
-// Attempt limiter: at most "max" attempts per IP number in the time window.
-// The IP numbers are kept only in memory for that time and are never saved.
-const limiter = (max, windowMs, message) => {
-  const hits = new Map(); // ip -> list of attempt times
+// ============================================================
+// BANANA MYSTERY VAULT - EXPRESS SERVER
+// ============================================================
 
-  // Forget old IP numbers every minute.
-  setInterval(() => {
+require('dotenv').config();
+
+const express = require('express');
+const path = require('path');
+const cookieParser = require('cookie-parser');
+
+const { mongoose } = require('./db');
+const banana = require('./banana');
+const mailer = require('./mailer');
+
+const app = express();
+
+const PORT = process.env.PORT || 3001;
+
+// Trust the hosting proxy when deployed behind Render.
+if (process.env.RENDER || process.env.TRUST_PROXY) {
+  app.set('trust proxy', 1);
+}
+
+// ------------------------------------------------------------
+// MIDDLEWARE
+// ------------------------------------------------------------
+
+app.use(express.json({ limit: '20kb' }));
+app.use(cookieParser());
+
+app.use(express.static(path.join(__dirname, 'public')));
+
+// ------------------------------------------------------------
+// RATE LIMITER
+// ------------------------------------------------------------
+
+function limiter(max, windowMs, message) {
+  const hits = new Map();
+
+  const cleanup = setInterval(() => {
     const now = Date.now();
-    for (const [ip, times] of hits)
-      if (times.every(t => now - t >= windowMs)) hits.delete(ip);
-  }, 60000).unref();
+
+    for (const [ip, times] of hits) {
+      const recent = times.filter(time => now - time < windowMs);
+
+      if (recent.length) {
+        hits.set(ip, recent);
+      } else {
+        hits.delete(ip);
+      }
+    }
+  }, 60000);
+
+  cleanup.unref();
 
   return (req, res, next) => {
     const now = Date.now();
-    const recent = (hits.get(req.ip) || []).filter(t => now - t < windowMs);
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
 
-    if (recent.length >= max)
-      return res.status(429).json({ error: message });
+    const recent = (hits.get(ip) || [])
+      .filter(time => now - time < windowMs);
+
+    if (recent.length >= max) {
+      return res.status(429).json({
+        ok: false,
+        error: message,
+        message
+      });
+    }
 
     recent.push(now);
-    hits.set(req.ip, recent);
+    hits.set(ip, recent);
+
     next();
   };
-};
+}
 
-// Sign-up: 10 attempts per IP in 10 minutes.
-app.post('/api/register', limiter(10, 10 * 60 * 1000,
-  'Too many sign-up attempts. Please try again in a few minutes.'));
+// ------------------------------------------------------------
+// AUTHENTICATION RATE LIMITS
+// ------------------------------------------------------------
 
-// Login (password and 2FA code): 15 attempts per IP in 10 minutes, to stop code guessing.
-app.post('/api/login', limiter(15, 10 * 60 * 1000,
-  'Too many login attempts. Please try again in a few minutes.'));
-
-// Email verification: 15 code tries and 5 "new code" requests per IP in 10 minutes.
-app.post('/api/verify-email', limiter(15, 10 * 60 * 1000,
-  'Too many attempts. Please try again in a few minutes.'));
-app.post('/api/resend-code', limiter(5, 10 * 60 * 1000,
-  'Too many requests for a new code. Please try again in a few minutes.'));
-
-app.use('/api', require('./auth'));      // accounts, progress, leaderboard (MongoDB)
-
-// 1) Browser asks for a puzzle: only { id, imageUrl } is sent, never the solution.
-app.get('/api/puzzle', async (req, res) => { //The frontend sends a GET request to /api/puzzle.
-  try {
-     res.json(await banana.newPuzzle()); //The server calls
-    } catch (e) {   //await waits for the puzzle request to finish.
-      res.status(502).json({  //The puzzle information is returned as JSON.
-        error: 'Banana API unavailable' }); }  //If the request fails, the server returns an error with HTTP status 502.
-});
-
-// 2) Answer check: the Banana API has no check endpoint, so the server compares with the stored solution.
-app.post('/api/answer', (req, res) => {
-  const correct = banana.check(  //checks whether the answer is correct.
-    req.body.id,  //identifies the puzzle.
-    req.body.answer  //contains the submitted answer.
-  );
-  if (correct === null) 
-    return res.status(404).json({ //If the puzzle has expired, the server returns status 404.
-      error: 'Puzzle expired' 
-    });
-  res.json({ correct }); //it returns the result as JSON.
-});
-
-// 3) Hint: reveals only parity and a half-range, not the digit.
-app.get('/api/hint', (req, res) => {  //The frontend requests a hint using the puzzle ID. 
-  const h = banana.hint(req.query.id); //The server calls banana.hint().
-
-  if (!h)
-     return res.status(404).json({   //It returns the hint without revealing the complete answer.
-        error: 'Puzzle expired'   //If the puzzle has expired, it returns an error.
-     });
-
-  res.json({ hint: h });
-});
-
-//Starting the server
-app.listen(
-  process.env.PORT || 3000,
-  () => console.log(
-    'Banana Mystery Vault on http://localhost:' + 
-     (process.env.PORT || 3000)
+app.post(
+  '/api/register',
+  limiter(
+    10,
+    10 * 60 * 1000,
+    'Too many registration attempts. Please try again later.'
   )
 );
+
+app.post(
+  '/api/login',
+  limiter(
+    15,
+    10 * 60 * 1000,
+    'Too many login attempts. Please try again later.'
+  )
+);
+
+app.post(
+  '/api/verify-email',
+  limiter(
+    15,
+    10 * 60 * 1000,
+    'Too many verification attempts. Please try again later.'
+  )
+);
+
+app.post(
+  '/api/resend-code',
+  limiter(
+    5,
+    10 * 60 * 1000,
+    'Too many requests for a new code. Please try again later.'
+  )
+);
+
+app.post(
+  '/api/login/email-code',
+  limiter(
+    5,
+    10 * 60 * 1000,
+    'Too many requests for a new code. Please try again later.'
+  )
+);
+
+app.get(
+  '/api/explorer-id',
+  limiter(
+    30,
+    10 * 60 * 1000,
+    'Too many Explorer ID requests. Please try again later.'
+  )
+);
+
+app.get(
+  '/api/explorer-id/:id',
+  limiter(
+    30,
+    10 * 60 * 1000,
+    'Too many Explorer ID requests. Please try again later.'
+  )
+);
+
+// ------------------------------------------------------------
+// HEALTH CHECK
+// GET /api/health
+// ------------------------------------------------------------
+
+app.get('/api/health', (req, res) => {
+  const connected = mongoose.connection.readyState === 1;
+
+  res.status(connected ? 200 : 503).json({
+    ok: connected,
+    db: connected,
+    message: connected
+      ? 'Banana Mystery Vault server is running.'
+      : 'MongoDB is not connected.'
+  });
+});
+
+// ------------------------------------------------------------
+// ACCOUNT, AUTHENTICATION AND PLAYER ROUTES
+// ------------------------------------------------------------
+
+app.use('/api', require('./auth'));
+
+// ------------------------------------------------------------
+// BANANA API - GET A NEW PUZZLE
+// ------------------------------------------------------------
+
+app.get('/api/puzzle', async (req, res) => {
+  try {
+    const puzzle = await banana.newPuzzle();
+
+    // The solution must never be sent to the browser.
+    res.json({
+      id: puzzle.id,
+      imageUrl: puzzle.imageUrl
+    });
+
+  } catch (error) {
+    console.error('[PUZZLE]', error.message);
+
+    res.status(502).json({
+      ok: false,
+      error: 'Banana API unavailable. Please try again.',
+      message: 'Banana API unavailable. Please try again.'
+    });
+  }
+});
+
+// ------------------------------------------------------------
+// BANANA API - CHECK AN ANSWER
+// ------------------------------------------------------------
+
+app.post('/api/answer', (req, res) => {
+  try {
+    const id = String(req.body.id || '');
+    const answer = req.body.answer;
+
+    if (!id || answer === undefined || answer === null) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Puzzle ID and answer are required.'
+      });
+    }
+
+    const correct = banana.check(id, answer);
+
+    if (correct === null) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Puzzle expired. Please load another puzzle.'
+      });
+    }
+
+    res.json({ ok: true, correct });
+
+  } catch (error) {
+    console.error('[ANSWER]', error.message);
+
+    res.status(500).json({
+      ok: false,
+      error: 'Could not check the answer.'
+    });
+  }
+});
+
+// ------------------------------------------------------------
+// BANANA API - GET A HINT
+// ------------------------------------------------------------
+
+app.get('/api/hint', (req, res) => {
+  try {
+    const id = String(req.query.id || '');
+
+    if (!id) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Puzzle ID is required.'
+      });
+    }
+
+    const hint = banana.hint(id);
+
+    if (!hint) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Puzzle expired. Please load another puzzle.'
+      });
+    }
+
+    res.json({
+      ok: true,
+      hint
+    });
+
+  } catch (error) {
+    console.error('[HINT]', error.message);
+
+    res.status(500).json({
+      ok: false,
+      error: 'Could not load the hint.'
+    });
+  }
+});
+
+// ------------------------------------------------------------
+// UNKNOWN API ROUTES
+// ------------------------------------------------------------
+
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    ok: false,
+    error: 'API endpoint not found.'
+  });
+});
+
+// ------------------------------------------------------------
+// GENERAL ERROR HANDLER
+// ------------------------------------------------------------
+
+app.use((error, req, res, next) => {
+  console.error('[SERVER ERROR]', error.message);
+
+  if (res.headersSent) {
+    return next(error);
+  }
+
+  res.status(500).json({
+    ok: false,
+    error: 'An unexpected server error occurred.'
+  });
+});
+
+// ------------------------------------------------------------
+// START SERVER
+// ------------------------------------------------------------
+
+app.listen(PORT, () => {
+  console.log('-----------------------------------------');
+  console.log('🍌 BANANA MYSTERY VAULT');
+  console.log('-----------------------------------------');
+  console.log(`Server: http://localhost:${PORT}`);
+  console.log(`Database: ${mongoose.connection.readyState === 1 ? 'Connected' : 'Connecting...'}`);
+  console.log('-----------------------------------------');
+
+  if (typeof mailer.status === 'function') {
+    mailer.status();
+  }
+});

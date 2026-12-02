@@ -9,6 +9,7 @@
    ===================================================================== */
 
 // Banana Mystery Vault - game logic (pages, puzzles, timer, sound, login, MongoDB sync)
+console.info('Banana Mystery Vault front-end v5: email code login (demo mode when there is no server)');
 // Image path configuration
 const IMG2={
     land:"images/land.jpg",
@@ -38,7 +39,7 @@ const save=()=>{try{localStorage.setItem('bmv2',JSON.stringify(DB))}catch(e){}sy
 const U=()=>DB.users[DB.cur];
 
 //Page Navigation
-const go=h=>{S.tf=null;S.vf=null;S.tfSetup=null;S.tfOff=false;location.hash=h};
+const go=h=>{S.tf=null;S.vf=null;location.hash=h};
 
 //Game level congiguarion 
 const LV=[
@@ -412,7 +413,7 @@ const pages={
                     :''
                 }
             </div>
-            ${S.api?securityCard(u):''}
+            ${(S.api||u.email)?securityCard(u):''}
         `;
     },
     
@@ -841,43 +842,170 @@ pages.home=c=>`
 `;
 
 /* ---- LOGIN PAGE ---- */
-// Second step of the login: the 6-digit code from the authenticator app
-const loginCodeStep=()=>`
+// ----- the 3 steps of the login: Login > Email verification > Access granted -----
+const stepsHTML=(n,mid)=>`
+    <div class="steps">
+        <div class="tfa-title">Two-factor authentication</div>
+        <div class="steps-row">
+            ${['Login',mid||'Email verification','Access granted'].map((t,i)=>`
+                ${i?'<i class="sline"></i>':''}
+                <div class="step ${i+1<n?'done':''} ${i+1===n?'now':''}">
+                    <b>${i+1<n?'✔':i+1}</b>
+                    <span>Step ${i+1}<br>${t}</span>
+                </div>
+            `).join('')}
+        </div>
+    </div>
+`;
+
+// ----- the 6 one-digit boxes for the one-time password (OTP) -----
+const otpBoxes=()=>`
+    <div class="otp-label">ENTER YOUR 6-DIGIT OTP</div>
+    <div class="otp">
+        ${[0,1,2,3,4,5].map(i=>`
+            <input class="otp-box" inputmode="numeric" maxlength="1" placeholder="●"
+                autocomplete="${i?'off':'one-time-code'}" aria-label="Digit ${i+1}"
+                oninput="otpIn(this)" onkeydown="otpKey(event,this)" onpaste="otpPaste(event)">
+        `).join('')}
+    </div>
+    <input type="hidden" id="code">
+`;
+const otpBoxList=()=>[...document.querySelectorAll('.otp-box')];
+
+// Joins the boxes into the hidden field #code and returns the 6 digits
+function otpSync(){
+    const v=otpBoxList().map(b=>b.value).join('');
+    const h=$('code');
+    if(h)h.value=v;
+    return v;
+}
+// Typing a digit moves on to the next box
+function otpIn(el){
+    el.value=el.value.replace(/\D/g,'').slice(-1);
+    const v=otpSync();
+    const n=el.nextElementSibling;
+    if(el.value&&n&&n.classList.contains('otp-box'))n.focus();
+    if(v.length===6)login2fa();     // all six digits typed: verify automatically
+}
+// Backspace goes back, Enter verifies, arrows move
+function otpKey(e,el){
+    const p=el.previousElementSibling,n=el.nextElementSibling;
+    if(e.key==='Enter'){e.preventDefault();return login2fa()}
+    if(e.key==='Backspace'&&!el.value&&p){e.preventDefault();p.value='';p.focus();otpSync()}
+    if(e.key==='ArrowLeft'&&p)p.focus();
+    if(e.key==='ArrowRight'&&n&&n.classList.contains('otp-box'))n.focus();
+}
+// Pasting "123456" fills all the boxes
+function otpPaste(e){
+    e.preventDefault();
+    const d=((e.clipboardData&&e.clipboardData.getData('text'))||'').replace(/\D/g,'').slice(0,6);
+    const bs=otpBoxList();
+    bs.forEach((b,i)=>b.value=d[i]||'');
+    otpSync();
+    (bs[Math.min(d.length,5)]||bs[0]).focus();
+    if(d.length===6)login2fa();     // pasted a full code: verify automatically
+}
+// Every second: the Resend button waits 60 s, and the code expires after 5 minutes
+function otpTick(){
+    const t=S.tf,btn=$('resendBtn'),clock=$('otpClock');
+    if(!t||!btn){clearInterval(S.otpTimer);S.otpTimer=null;return}
+    const now=Date.now(),
+    wait=t.sentAt?Math.max(0,Math.ceil((t.sentAt+60000-now)/1000)):0,
+    left=t.sentAt?Math.max(0,Math.ceil((t.sentAt+300000-now)/1000)):0;
+    btn.disabled=wait>0;
+    btn.textContent=wait>0?`↻ Resend code (${wait}s)`:'↻ Resend code';
+    if(clock)clock.textContent=!t.sentAt?'The code works for 5 minutes'
+        :left>0?`Code expires in ${fmt(left)}`
+        :'Code expired. Press Resend code.';
+}
+
+// Empties the boxes (after a wrong code)
+function otpClear(){
+    otpBoxList().forEach(b=>b.value='');
+    otpSync();
+    const f=otpBoxList()[0];
+    if(f)f.focus();
+}
+
+// ----- Step 3: Access granted -----
+const grantedStep=()=>`
     <section class="scene" ${bg(0,IMG2.login)}>
         <div class="gc">
             <img class="crest" src="${IMG2.crest}" alt="">
-            <h2 class="script">Two-Step Check</h2>
-            <p style="margin:0 0 8px">
-                Enter the 6-digit code from your authenticator app
-            </p>
-            ${fld(
-                '🔑',
-                'code',
-                '6-digit code',
-                'text',
-                `inputmode="numeric" maxlength="6" autocomplete="one-time-code" onkeydown="if(event.key=='Enter')login2fa()"`
-            )}
-            <button class="wide" onclick="login2fa()">
-                ✔ Verify and Login
-            </button>
-            <button class="ghost wide" onclick="cancel2fa()">
-                ← Back
-            </button>
-            <small>The code changes every 30 seconds</small>
-            <div class="msg" id="msg"></div>
+            ${stepsHTML(4)}
+            <div class="granted-ic">✔</div>
+            <h2 class="script">Login verified</h2>
+            <p style="margin:0 0 10px">Access your game dashboard.</p>
+            <button class="wide" onclick="enterDashboard()">Open dashboard →</button>
+            <small>Opening automatically…</small>
         </div>
     </section>
 `;
 
-pages.login=()=>S.tf?loginCodeStep():S.vf?verifyStep():`
+// Shows "Access granted" for a moment, then opens the dashboard
+function showGranted(user){
+    S.grant=user;
+    S.tf=null;
+    S.msg='';
+    S.granted=true;
+    render();
+    clearTimeout(S.grantTimer);
+    S.grantTimer=setTimeout(enterDashboard,1800);
+}
+function enterDashboard(){
+    clearTimeout(S.grantTimer);
+    if(!S.granted)return;
+    const u=S.grant;
+    S.granted=false;
+    S.grant=null;
+    finishLogin(u);
+}
+
+// Second step of the login: the 6-digit code from the email
+const loginCodeStep=()=>{
+    const t=S.tf;
+    return`
     <section class="scene" ${bg(0,IMG2.login)}>
         <div class="gc">
             <img class="crest" src="${IMG2.crest}" alt="">
+            ${stepsHTML(2)}
+            <h2 class="script">Email verification</h2>
+            <p style="margin:0 0 4px">
+                ${t.sent
+                    ?`Verification code sent to your registered email<br><b>${t.email}</b>`
+                    :`Press “Resend code” to get a verification code at<br><b>${t.email}</b>`}
+            </p>
+            ${t.practice?`<div class="note-warn">⚠ Practice mode: no email was sent.
+                The code is printed in the server terminal.</div>`:''}
+            ${t.demo?`<div class="note-warn">🧪 Demo mode (no server): an email cannot be sent,
+                so your code is shown here: <b>${t.demo.code}</b><br>
+                On the real server the code is emailed.${liveLink()}</div>`:''}
+            ${otpBoxes()}
+            <button class="wide" onclick="login2fa()">
+                ✔ Verify and Login
+            </button>
+            <button class="ghost wide" id="resendBtn" onclick="useEmailCode()">
+                ↻ Resend code
+            </button>
+            <button class="ghost wide" onclick="cancel2fa()">
+                ← Back
+            </button>
+            <small id="otpClock">The code works for 5 minutes</small>
+            <div class="msg" id="msg">${S.msg}</div>
+        </div>
+    </section>
+`};
+
+pages.login=()=>S.granted?grantedStep():S.tf?loginCodeStep():S.vf?verifyStep():`
+    <section class="scene" ${bg(0,IMG2.login)}>
+        <div class="gc">
+            <img class="crest" src="${IMG2.crest}" alt="">
+            ${stepsHTML(1)}
             <h2 class="script">Welcome Back!</h2>
             <p style="margin:0 0 8px">
                 Login to continue your adventure
             </p>
-            ${fld('👤','un','Username','text')}
+            ${fld('👤','un','Username','text',`onkeydown="if(event.key=='Enter'){event.preventDefault();$('pw').focus()}"`)}
             ${fld(
                 '🔒',
                 'pw',
@@ -924,7 +1052,25 @@ pages.register = () => S.vf ? verifyStep() : `
 
             ${fld('👤', 'un', 'Username', 'text')}
 
-            ${S.api?fld('✉️', 'em', 'Email address', 'email'):''}
+            ${fld('✉️', 'em', 'Email address', 'email')}
+
+            <!-- Explorer ID card preview + avatar picker -->
+            <div class="idprev">
+                <div id="avprev">${avatar(S.av|0,54)}</div>
+                <div>
+                    <small>YOUR UNIQUE EXPLORER ID</small>
+                    <div class="idno" id="preid">${S.preId||'BMV-·····'}</div>
+                </div>
+            </div>
+            <div class="avlab">Choose your avatar</div>
+            <div class="avs">
+                ${[0,1,2,3,4,5].map(i=>`
+                    <button type="button" class="av ${(S.av|0)===i?'on':''}"
+                        onclick="pickAv(${i})" aria-label="Avatar ${i+1}">
+                        ${avatar(i,34)}
+                    </button>
+                `).join('')}
+            </div>
 
             ${fld('🔒', 'pw', 'Password', 'password')}
 
@@ -2050,10 +2196,42 @@ function pickAv(i){
     // Updates the visual selection of the avatars.
     document.querySelectorAll('.av').forEach((b,j)=>
         b.classList.toggle('on',j===i)
-)}
+    );
+    // Updates the avatar on the Explorer ID card preview.
+    const pv=$('avprev');
+    if(pv)pv.innerHTML=avatar(i,54);
+}
+
+// Shows a unique Explorer ID on the register page.
+// With the server: asks it for a free ID. Without the server: makes a local one.
+function ensurePreviewId(){
+    const show=()=>{const e=$('preid');if(e)e.textContent=S.preId};
+    if(S.preId)return show();
+    if(!S.apiChecked)return;                    // still asking the server: placeholder stays
+    if(!S.api){S.preId=newId();return show()}   // no server: make a local ID
+    if(S.preBusy)return;
+    S.preBusy=true;
+    fetch('/api/explorer-id')
+        .then(r=>r.ok?r.json():null)
+        .then(d=>{if(d&&d.explorerId){S.preId=d.explorerId;show()}})
+        .catch(()=>{})
+        .finally(()=>{S.preBusy=false});
+}
 
 // Handles player login.
 /* ---------- Email verification at sign-up ---------- */
+
+// After the server is online (see DEPLOY.md) write its address here, for example
+// 'https://banana-vault.onrender.com'. The demo notes then show a link to the real version.
+const LIVE_URL='';
+const liveLink=()=>LIVE_URL
+    ?`<br><a href="${LIVE_URL}" target="_blank" rel="noopener" style="color:var(--gold)">Open the real version →</a>`
+    :'';
+
+// "alex@gmail.com" -> "a***@gmail.com"
+const maskEm=e=>String(e||'').replace(/^(.)[^@]*(@.*)$/,'$1***$2');
+// A random 6-digit code for DEMO mode (no server, so nothing can be emailed)
+const demoCode=()=>String(R(100000,999999));
 
 // Simple email check (same rule as the server)
 const EMAIL_OK=e=>/^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(e)&&e.length<=254;
@@ -2064,6 +2242,20 @@ const verifyStep=()=>`
         <div class="gc">
             <img class="crest" src="${IMG2.crest}" alt="">
             <h2 class="script">Check Your Email</h2>
+            ${S.vf.explorerId?`
+                <div class="idprev" style="justify-content:center">
+                    ${avatar(S.vf.avatar|0,54)}
+                    <div>
+                        <small>YOUR EXPLORER ID</small>
+                        <div class="idno">${S.vf.explorerId}</div>
+                    </div>
+                </div>
+            `:''}
+            ${S.vf.practice?`<div class="note-warn">⚠ Practice mode: no email was sent.
+                The code is printed in the server terminal.</div>`:''}
+            ${S.vf.demo?`<div class="note-warn">🧪 Demo mode (no server): an email cannot be sent,
+                so your code is shown here: <b>${S.vf.demo.code}</b><br>
+                On the real server the code is emailed.${liveLink()}</div>`:''}
             <p style="margin:0 0 8px">
                 ${S.vf.fromLogin
                     ?`Your email is not verified yet.<br>Press “Send a new code”, then check <b>${S.vf.email}</b>`
@@ -2096,6 +2288,30 @@ async function verifyEmail(){
     const code=($('vcode').value||'').replace(/\s/g,'');
     if(!/^\d{6}$/.test(code))
         return toast('Enter the 6-digit code.','bad');
+    if(S.vf.demo){                                   // DEMO mode: check the code here
+        const d=S.vf.demo;
+        if(Date.now()>d.sentAt+600000)
+            return toast('That code has expired. Press Send a new code.','bad');
+        if(code!==d.code)
+            return toast('Wrong code.','bad');
+        const v=S.vf,key=v.u.toLowerCase();
+        DB.users[key]={
+            username:v.u,name:v.u,key,
+            explorerId:v.explorerId,
+            avatar:v.avatar,
+            joined:Date.now(),
+            pw:btoa(v.pw),
+            email:d.email,
+            coins:20,lives:3,score:0,hints:1,
+            keys:[],unlocked:1,done:[]
+        };
+        DB.cur=key;
+        save();
+        S.vf=null;
+        S.msg='';
+        go('dashboard');
+        return render();
+    }
     try{
         const{ok,d}=await apiPost('/api/verify-email',{
             username:S.vf.u,
@@ -2113,6 +2329,15 @@ async function verifyEmail(){
 
 // Asks the server to email a new code
 async function resendCode(){
+    if(S.vf.demo){                                   // DEMO mode: make a new code here
+        const wait=Math.ceil((S.vf.demo.sentAt+60000-Date.now())/1000);
+        if(wait>0)
+            return toast(`Please wait ${wait} seconds before asking for a new code.`,'bad');
+        S.vf.demo.code=demoCode();
+        S.vf.demo.sentAt=Date.now();
+        render();
+        return toast('A new demo code was made ✉️','good');
+    }
     try{
         const{ok,d}=await apiPost('/api/resend-code',{
             username:S.vf.u,
@@ -2121,6 +2346,8 @@ async function resendCode(){
         if(!ok)
             return toast(d.error||'Could not send a new code.','bad');
         S.vf.fromLogin=false;
+        S.vf.practice=!!d.practice;
+        render();
         toast('A new code was sent ✉️','good');
     }catch(x){
         toast('Could not reach the server.','bad')
@@ -2133,105 +2360,25 @@ function cancelVerify(){
     render();
 }
 
-/* ---------- Two-step login: set up / turn off (dashboard) ---------- */
+/* ---------- Two-factor authentication (dashboard card) ---------- */
 
-// The "Security" card on the dashboard
-const securityCard=u=>{
-    let body;
-    if(u.twoFactor&&!S.tfOff){
-        body=`
-            <p>🔒 Two-step login is <b class="good">ON</b>.
-            After your password, the game asks for a code from your authenticator app.</p>
-            <button class="ghost" onclick="tfAskOff()">Turn off</button>
-        `;
-    }else if(u.twoFactor){
-        body=`
-            <p>To turn it off, enter your password and a current code.</p>
-            ${fld('🔒','tfpw','Password','password')}
-            ${fld('🔑','tfcode','6-digit code','text','inputmode="numeric" maxlength="6" autocomplete="one-time-code"')}
-            <div class="row c">
-                <button onclick="tfOff()">Turn off</button>
-                <button class="ghost" onclick="tfCancel()">Cancel</button>
-            </div>
-        `;
-    }else if(S.tfSetup){
-        const t=S.tfSetup;
-        body=`
-            <ol class="tf-steps">
-                <li>Open an authenticator app (Google Authenticator, Microsoft Authenticator or Authy).</li>
-                <li>Add a new account ${t.qr?'and scan this QR code':'and choose “Enter a setup key”'}:
-                    ${t.qr?`<div class="tf-qr"><img src="${t.qr}" alt="QR code"></div>`:''}
-                    <div class="tf-key">${t.secret.match(/.{1,4}/g).join(' ')}</div>
-                </li>
-                <li>Type the 6-digit code that the app shows:</li>
-            </ol>
-            ${fld('🔑','tfcode','6-digit code','text','inputmode="numeric" maxlength="6" autocomplete="one-time-code" onkeydown="if(event.key==\'Enter\')tfConfirm()"')}
-            <div class="row c">
-                <button onclick="tfConfirm()">✔ Turn on</button>
-                <button class="ghost" onclick="tfCancel()">Cancel</button>
-            </div>
-        `;
-    }else{
-        body=`
-            <p>Add a second lock to your account. After your password, the game
-            asks for a 6-digit code from an authenticator app on your phone.</p>
-            <button onclick="tfStart()">🔐 Turn on two-step login</button>
-        `;
-    }
-    return`
-        <h2>Security</h2>
-        <div class="card">
-            <h3 style="margin-top:0">Two-step login</h3>
-            ${body}
-            <div class="msg" id="msg">${S.msg}</div>
-        </div>
-    `;
-};
+// The "Security" card: the emailed one-time code is required at every login
+const securityCard=u=>`
+    <h2>Security</h2>
+    <div class="card">
+        <h3 style="margin-top:0">Two-factor authentication</h3>
+        <small>Every login needs a one-time code from your email.</small>
+        <h4 class="sec-h">📧 Email code</h4>
+        ${(u.hasEmail||u.email)
+            ?`<p>🔒 <b class="good">Always on.</b> After your password, the platform sends a
+               temporary one-time code to your registered email address (<b>${u.emailMasked||maskEm(u.email)}</b>).
+               The code works for 5 minutes, and you must type it to enter the game.
+               ${S.api?'':'<br><small>🧪 Demo mode: without the server the code is shown on the screen.</small>'}</p>`
+            :`<p>This account has no email address, so email codes are not available.</p>`}
+    </div>
+`;
 
-// Asks the server for a new secret key and shows it
-async function tfStart(){
-    try{
-        const{ok,d}=await apiPost('/api/2fa/setup',{});
-        if(!ok)return toast(d.error||'Could not start the set-up.','bad');
-        S.tfSetup=d;
-        S.msg='';
-        render();
-    }catch(e){toast('Could not reach the server.','bad')}
-}
-
-// Checks the first code and turns two-step login on
-async function tfConfirm(){
-    const code=($('tfcode').value||'').replace(/\s/g,'');
-    try{
-        const{ok,d}=await apiPost('/api/2fa/enable',{code});
-        if(!ok)return toast(d.error||'That code is not correct.','bad');
-        U().twoFactor=true;
-        S.tfSetup=null;
-        save();
-        toast('Two-step login is ON ✅','good');
-        render();
-    }catch(e){toast('Could not reach the server.','bad')}
-}
-
-function tfAskOff(){S.tfOff=true;S.msg='';render()}
-function tfCancel(){S.tfSetup=null;S.tfOff=false;S.msg='';render()}
-
-// Turns two-step login off (needs the password and a current code)
-async function tfOff(){
-    const password=$('tfpw').value,
-    code=($('tfcode').value||'').replace(/\s/g,'');
-    try{
-        const{ok,d}=await apiPost('/api/2fa/disable',{password,code});
-        if(!ok)return toast(d.error||'Wrong password or code.','bad');
-        U().twoFactor=false;
-        S.tfOff=false;
-        save();
-        toast('Two-step login is OFF.','good');
-        render();
-    }catch(e){toast('Could not reach the server.','bad')}
-}
-
-/* ---------- Two-factor login (authenticator app code) ---------- */
+/* ---------- Two-factor login (emailed one-time code) ---------- */
 
 // Saves the logged-in player and opens the dashboard.
 function finishLogin(user){
@@ -2247,18 +2394,72 @@ function finishLogin(user){
 
 // Second login step: sends the password again together with the 6-digit code.
 async function login2fa(){
-    const code=($('code').value||'').replace(/\s/g,'');
+    if(S.verifying)return;                       // a check is already running
+    const code=(($('code')&&$('code').value)||'').replace(/\s/g,'');
     if(!/^\d{6}$/.test(code))
         return toast('Enter the 6-digit code.','bad');
+    S.verifying=true;
+    toast('Checking the code…','good');
     try{
+        if(S.tf.demo){                               // DEMO mode: check the code here
+            const t=S.tf;
+            if(Date.now()>t.sentAt+300000){
+                toast('That code has expired. Press Resend code.','bad');
+                return otpClear();
+            }
+            if(code!==t.demo.code){
+                t.demo.tries=(t.demo.tries||0)+1;
+                toast(t.demo.tries>=5
+                    ?'Too many wrong codes. Press Resend code.'
+                    :'Wrong code. '+(5-t.demo.tries)+' tries left.','bad');
+                return otpClear();
+            }
+            return showGranted(DB.users[t.demo.key]);   // Step 3: Access granted
+        }
         const{ok,d}=await apiPost('/api/login',{
             username:S.tf.u,
             password:S.tf.pw,
             code
         });
-        if(!ok||!d.user)
-            return toast(d.error||'Wrong code. Try the newest one.','bad');
-        finishLogin(d.user);
+        if(!ok||!d.user){
+            toast(d.error||'Wrong code. Try the newest one.','bad');
+            return otpClear();
+        }
+        showGranted(d.user);   // Step 3: Access granted
+    }catch(x){
+        toast('Could not reach the server.','bad')
+    }finally{
+        S.verifying=false;
+    }
+}
+
+// Asks the server to email a login code (needs the password again)
+async function useEmailCode(){
+    if(S.tf.demo){                                   // DEMO mode: make a new code here
+        const wait=Math.ceil((S.tf.sentAt+60000-Date.now())/1000);
+        if(wait>0)
+            return toast(`Please wait ${wait} seconds before asking for a new code.`,'bad');
+        S.tf.demo.code=demoCode();
+        S.tf.demo.tries=0;
+        S.tf.sentAt=Date.now();
+        S.msg='';
+        render();
+        return toast('A new demo code was made ✉️','good');
+    }
+    try{
+        const{ok,d}=await apiPost('/api/login/email-code',{
+            username:S.tf.u,
+            password:S.tf.pw
+        });
+        if(!ok)
+            return toast(d.error||'Could not send the code.','bad');
+        S.tf.sent=true;
+        S.tf.sentAt=Date.now();
+        S.tf.practice=!!d.practice;
+        S.tf.email=d.email||S.tf.email;
+        S.msg='';
+        render();
+        toast('Code sent ✉️','good');
     }catch(x){
         toast('Could not reach the server.','bad')
     }
@@ -2298,7 +2499,13 @@ async function login(){
                         );
                          // Two-factor login: the password was right, now ask for the code.
                          if(d.twoFactor&&!d.user){
-                            S.tf={u,pw};
+                            S.tf={
+                                u,pw,
+                                email:d.email||'',
+                                sent:!!d.sent,
+                                sentAt:d.sent?Date.now():0,   // for the live countdowns
+                                practice:!!d.practice
+                            };
                             S.msg='';
                             return render();
                          }
@@ -2314,6 +2521,19 @@ async function login(){
                      // Checks whether the player exists and the password matches.
                      if(!x||x.pw!==btoa(pw))
                         return toast('Invalid username or password.','bad');
+                    // DEMO mode (no server): accounts with an email get step 2, and the
+                    // code is shown on the screen because nothing can be emailed.
+                    if(x.email){
+                        S.tf={
+                            u,pw,
+                            email:maskEm(x.email),
+                            sent:true,
+                            sentAt:Date.now(),
+                            demo:{code:demoCode(),key}
+                        };
+                        S.msg='';
+                        return render();
+                    }
                     DB.cur=key; // Sets the current logged-in player.
                     save();
                     S.msg=''; // Clears previous messages.
@@ -2368,6 +2588,7 @@ function board(){
 
              // Enables backend API mode.
             S.api=true;
+            S.apiChecked=true;
             
             // Requests the currently authenticated player's information.
             const r=await fetch('/api/me');
@@ -2390,6 +2611,10 @@ function board(){
         }catch(e){
              // Handles connection or request errors.
             toast('An error occurred while initializing the application.','bad');
+        }finally{
+            // The server check is finished (server up or down).
+            S.apiChecked=true;
+            if(!S.api&&(location.hash||'')=='#register')ensurePreviewId();
         }
     }
 // Handles new player registration.
@@ -2406,8 +2631,8 @@ async function register(){
                 'bad'
             );
     // Email address (needed only when the server is running)
-    const em=S.api?($('em').value||'').trim():'';
-    if(S.api&&!EMAIL_OK(em))
+    const em=($('em').value||'').trim();
+    if(!EMAIL_OK(em))
         return toast('Please enter a valid email address.','bad');
 
     if(p.length<8)
@@ -2431,7 +2656,8 @@ async function register(){
                 username:u,
                 email:em,
                 password:p,
-                avatar:S.av|0
+                avatar:S.av|0,
+                explorerId:S.preId||''
             });
             if(!ok) // Displays an error if registration fails.
                 return toast(
@@ -2440,10 +2666,12 @@ async function register(){
                 );
                 // The server emailed a code: ask for it before the account is active.
                 if(d.verify){
-                    S.vf={u,pw:p,email:d.email};
+                    S.vf={u,pw:p,email:d.email,explorerId:d.explorerId,avatar:d.avatar,practice:!!d.practice};
+                    S.preId=null;
                     S.msg='';
                     return render();
                 }
+                S.preId=null;
                 finishLogin(d.user); // Server without email verification: log in directly.
             }catch(x){  // Handles server connection errors.
                 toast('Could not reach the server.','bad')
@@ -2454,28 +2682,17 @@ async function register(){
         if(DB.users[key])
             return toast('That username is taken.','bad');
 
-            // Creates a new player account using local data.
-            DB.users[key]={
-                username:u,
-                name:u,
-                key,
-                explorerId:newId(),
+            // DEMO mode (no server): an email cannot be sent, so the sign-up code is
+            // shown on the screen. The account is made after the code is typed.
+            S.vf={
+                u,pw:p,
+                email:maskEm(em),
+                explorerId:S.preId||newId(),
                 avatar:S.av|0,
-                joined:Date.now(),
-                pw:btoa(p),
-                coins:20,
-                lives:3,
-                score:0,
-                hints:1,
-                keys:[],
-                unlocked:1,
-                done:[]
+                demo:{code:demoCode(),sentAt:Date.now(),email:em}
             };
-            DB.cur=key;  // Sets the new player as the current player.
-            save(); // Saves the player information
-            
-            // Navigates to the dashboard.
-            go('dashboard');
+            S.preId=null;
+            S.msg='';
             render();
         }
     
@@ -2548,6 +2765,17 @@ function render(){
      // Automatically focuses on an input field on larger screens.
     const f=$('ans')||$('pinin')||$('un');
     if(f&&innerWidth>700)f.focus();
+    const ob=document.querySelector('.otp-box');
+    if(ob&&innerWidth>700)ob.focus();
+
+    // Login code screen: live countdowns
+    if(p=='login'&&S.tf&&ob){
+        otpTick();
+        if(!S.otpTimer)S.otpTimer=setInterval(otpTick,1000);
+    }
+
+    // Register page: show the unique Explorer ID
+    if(p=='register'&&!S.vf)ensurePreviewId();
 }
 // Handles browser back and forward navigation.
 addEventListener('hashchange',()=>{
