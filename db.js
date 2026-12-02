@@ -50,18 +50,10 @@ const userSchema = new mongoose.Schema({
     max: 5
   },
 
-  // Registered email
-  email: {
-    type: String,
-    trim: true,
-    lowercase: true,
-    maxlength: 254
-  },
-
-  emailKey: {
-    type: String,
-    lowercase: true
-  },
+  // Two-factor login (authenticator app, TOTP)
+  twoFactorSecret: { type: String, default: '' },
+  twoFactorEnabled: { type: Boolean, default: false },
+  twoFactorLastStep: { type: Number, default: 0 },   // stops a code being used twice
 
   // Email verification
   emailVerified: {
