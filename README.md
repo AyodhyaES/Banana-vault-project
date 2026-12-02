@@ -8,9 +8,10 @@ Built with HTML5, CSS3, JavaScript, Node.js, Express.js and MongoDB.
 **Module:** CIS046-3 Software for Enterprise
 **Live front-end:** https://ayodhyaes.github.io/Banana-vault-project/
 
-> The GitHub Pages link shows the front-end only. It cannot run the server or the database,
-> so it uses local practice puzzles and keeps accounts in the browser only.
-> For the full game (Banana API puzzles, email codes, MongoDB accounts) run it locally.
+> The GitHub Pages link shows the front-end only, so it runs in **demo mode**: the register and
+> login screens are the same (email field, 3 steps, six code boxes), but an email cannot be sent,
+> so the 6-digit code is **shown on the screen** with a "Demo mode" label, and accounts stay in the browser.
+> For the real version (emailed codes, MongoDB accounts, Banana API puzzles) run the server locally.
 
 ---
 
@@ -38,7 +39,7 @@ Built with HTML5, CSS3, JavaScript, Node.js, Express.js and MongoDB.
 | --- | --- | --- |
 | **Banana API** https://marcconrad.com/uob/banana/doc.php | Server (`banana.js`) | Gives a puzzle picture and its solution. The browser only gets `{ id, imageUrl }`; the answer is checked on the server. |
 | **Web Audio API** | Browser (`script.js`) | Makes the banana win sound and other sound effects in code. |
-| **SMTP** (Nodemailer) | Server (`mailer.js`) | Sends the sign-up and login codes by email. |
+| **SMTP** (Nodemailer) or **Brevo web API** | Server (`mailer.js`) | Sends the sign-up and login codes by email (SMTP on your computer, Brevo on free hosting). |
 
 ### REST routes
 
@@ -128,12 +129,18 @@ SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USER=yourname@gmail.com
 SMTP_PASS=abcdefghijklmnop
+# On free hosting use BREVO_API_KEY instead of SMTP (see DEPLOY.md)
 MAIL_FROM="Banana Mystery Vault <yourname@gmail.com>"
 ```
 
 **Never upload `.env` to GitHub.**
 
 For Gmail: turn on 2-Step Verification, then make an **App password** (Google Account, Security) and write the 16 letters in `SMTP_PASS` without spaces. Your normal Gmail password does not work.
+
+### Real emails from a public link
+
+GitHub Pages cannot send emails. To put the server online with free hosting and real emailed codes
+(Render + MongoDB Atlas + Brevo), follow **DEPLOY.md**.
 
 ### Start
 

@@ -275,3 +275,35 @@ button.sm{padding:6px 14px;font-size:.85rem;white-space:nowrap}
   .play{margin:6px 0 0;padding-bottom:8px}
   .banner.sm{height:60px}
 }
+
+/* ===== REGISTER: Explorer ID card + avatar picker ===== */
+.idprev{display:flex;align-items:center;gap:12px;margin:10px 0 6px;padding:8px 12px;border:1px solid var(--gold2);border-radius:14px;background:#050a1c;text-align:left}
+.idprev small{display:block;letter-spacing:.12em;font-size:.7rem}
+.idprev .idno{font-size:1.35rem;line-height:1.1}
+.avlab{margin:6px 0 0;text-align:left;font-size:.85rem;color:var(--mut)}
+.gc .avs{margin:4px 0 8px;gap:6px;justify-content:space-between;flex-wrap:nowrap}
+.gc .av{padding:1px;box-shadow:none}
+
+/* ===== SECURITY CARD ===== */
+.sec-h{margin:14px 0 6px;color:var(--gold);font-size:1.05rem}
+
+/* ===== TWO-FACTOR LOGIN: 3 steps + one-time code boxes ===== */
+.steps{margin:2px 0 8px}
+.tfa-title{font-size:.7rem;letter-spacing:.22em;text-transform:uppercase;color:var(--gold);margin:0 0 8px}
+.steps-row{display:flex;align-items:flex-start;justify-content:center}
+.step{display:flex;flex-direction:column;align-items:center;gap:4px;width:96px;font-size:.68rem;line-height:1.25;color:var(--mut);text-align:center}
+.step b{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;border:1.5px solid #4b3a1a;background:#050a1c;color:var(--mut);font-size:.85rem}
+.step.now{color:var(--txt)}
+.step.now b{border-color:var(--gold);color:#2a1c00;background:linear-gradient(180deg,#ffe27a,#d99a00);box-shadow:0 0 12px #f7c33c66}
+.step.done b{background:#1f5f3a;border-color:#6be28f;color:#fff}
+.sline{flex:0 0 18px;height:2px;margin-top:14px;background:#4b3a1a}
+.otp-label{font-size:.7rem;letter-spacing:.18em;color:var(--mut);margin:10px 0 6px;text-align:left}
+.otp{display:flex;gap:8px;margin-bottom:10px}
+.otp-box{flex:1;min-width:0;width:100%;height:50px;margin:0;padding:0;text-align:center;font:700 1.5rem Georgia,serif;border-radius:12px;border:1.5px solid var(--gold2);background:#050a1c;color:var(--gold)}
+.otp-box::placeholder{color:#5b6490;font-size:.8rem}
+.granted-ic{width:70px;height:70px;border-radius:50%;margin:8px auto;display:grid;place-items:center;font-size:2.2rem;background:linear-gradient(180deg,#6be28f,#2e9c58);color:#06210f;box-shadow:0 0 28px #6be28f66;animation:pop .5s}
+@media(max-width:480px){.step{width:84px}.otp{gap:6px}.otp-box{height:46px}}
+
+/* ===== LOGIN: live countdowns, practice note ===== */
+.note-warn{margin:6px 0;padding:6px 10px;border:1px dashed var(--gold2);border-radius:10px;color:#ffd27a;font-size:.8rem;line-height:1.35;text-align:left}
+button:disabled#resendBtn{opacity:.6}
