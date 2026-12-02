@@ -1,202 +1,256 @@
 
 // ============================================================
-// BANANA MYSTERY VAULT - MongoDB CONNECTION AND PLAYER MODEL
+// BANANA MYSTERY VAULT - MONGODB CONNECTION AND PLAYER MODEL
 // ============================================================
 
 const mongoose = require('mongoose');
 
-// MongoDB connection
+// ============================================================
+// MONGODB CONNECTION
+// ============================================================
+
 const uri =
-  process.env.MONGODB_URI ||
-  'mongodb://127.0.0.1:27017/banana_vault';
+    process.env.MONGODB_URI ||
+    'mongodb://127.0.0.1:27017/banana_vault';
 
 mongoose.connect(uri)
-  .then(() => console.log('[DATABASE] MongoDB connected successfully.'))
-  .catch(error =>
-    console.error('[DATABASE] MongoDB connection failed:', error.message)
-  );
+    .then(() => {
+        console.log('[DATABASE] MongoDB connected successfully.');
+    })
+    .catch(error => {
+        console.error(
+            '[DATABASE] MongoDB connection failed:',
+            error.message
+        );
+    });
 
-// Player schema
+// ============================================================
+// PLAYER SCHEMA
+// ============================================================
+
 const userSchema = new mongoose.Schema({
 
-  // Account information
-  username: {
-    type: String,
-    required: true,
-    trim: true,
-    minlength: 3,
-    maxlength: 16
-  },
+    // --------------------------------------------------------
+    // ACCOUNT INFORMATION
+    // --------------------------------------------------------
 
-  usernameKey: {
-    type: String,
-    required: true
-  },
+    username: {
+        type: String,
+        required: true,
+        trim: true,
+        minlength: 3,
+        maxlength: 16
+    },
 
-  passwordHash: {
-    type: String,
-    required: true
-  },
+    usernameKey: {
+        type: String,
+        required: true,
+        lowercase: true,
+        trim: true
+    },
 
-  explorerId: {
-    type: String,
-    required: true
-  },
+    email: {
+        type: String,
+        required: true,
+        trim: true,
+        lowercase: true,
+        maxlength: 254
+    },
 
-  avatar: {
-    type: Number,
-    default: 0,
-    min: 0,
-    max: 5
-  },
+    emailKey: {
+        type: String,
+        required: true,
+        lowercase: true,
+        trim: true
+    },
 
-  // Two-factor login (authenticator app, TOTP)
-  twoFactorSecret: { type: String, default: '' },
-  twoFactorEnabled: { type: Boolean, default: false },
-  twoFactorLastStep: { type: Number, default: 0 },   // stops a code being used twice
+    passwordHash: {
+        type: String,
+        required: true
+    },
 
-  // Email verification
-  emailVerified: {
-    type: Boolean,
-    default: false
-  },
+    explorerId: {
+        type: String,
+        required: true
+    },
 
-  emailCodeHash: {
-    type: String,
-    default: ''
-  },
+    avatar: {
+        type: Number,
+        default: 0,
+        min: 0,
+        max: 5
+    },
 
-  emailCodeExpires: {
-    type: Number,
-    default: 0
-  },
+    // --------------------------------------------------------
+    // EMAIL VERIFICATION
+    // --------------------------------------------------------
 
-  emailCodeTries: {
-    type: Number,
-    default: 0
-  },
+    emailVerified: {
+        type: Boolean,
+        default: false
+    },
 
-  emailCodeSentAt: {
-    type: Number,
-    default: 0
-  },
+    emailCodeHash: {
+        type: String,
+        default: ''
+    },
 
-  // Login two-factor authentication
-  emailOtpHash: {
-    type: String,
-    default: ''
-  },
+    emailCodeExpires: {
+        type: Number,
+        default: 0
+    },
 
-  emailOtpExpires: {
-    type: Number,
-    default: 0
-  },
+    emailCodeTries: {
+        type: Number,
+        default: 0
+    },
 
-  emailOtpTries: {
-    type: Number,
-    default: 0
-  },
+    emailCodeSentAt: {
+        type: Number,
+        default: 0
+    },
 
-  emailOtpSentAt: {
-    type: Number,
-    default: 0
-  },
+    verificationCreatedAt: {
+        type: Date,
+        default: null
+    },
 
-  // Player progress
-  coins: {
-    type: Number,
-    default: 20
-  },
+    // --------------------------------------------------------
+    // EMAIL OTP - LOGIN VERIFICATION
+    // --------------------------------------------------------
 
-  lives: {
-    type: Number,
-    default: 3
-  },
+    emailOtpHash: {
+        type: String,
+        default: ''
+    },
 
-  score: {
-    type: Number,
-    default: 0
-  },
+    emailOtpExpires: {
+        type: Number,
+        default: 0
+    },
 
-  hints: {
-    type: Number,
-    default: 1
-  },
+    emailOtpTries: {
+        type: Number,
+        default: 0
+    },
 
-  keys: {
-    type: [String],
-    default: []
-  },
+    emailOtpSentAt: {
+        type: Number,
+        default: 0
+    },
 
-  unlocked: {
-    type: Number,
-    default: 1
-  },
+    // --------------------------------------------------------
+    // AUTHENTICATOR APP - TOTP
+    // --------------------------------------------------------
 
-  done: {
-    type: [Number],
-    default: []
-  },
+    twoFactorSecret: {
+        type: String,
+        default: ''
+    },
 
-  best: {
-    type: mongoose.Schema.Types.Mixed,
-    default: {}
-  }
+    twoFactorEnabled: {
+        type: Boolean,
+        default: false
+    },
+
+    twoFactorLastStep: {
+        type: Number,
+        default: 0
+    },
+
+    // --------------------------------------------------------
+    // PLAYER GAME PROGRESS
+    // --------------------------------------------------------
+
+    coins: {
+        type: Number,
+        default: 20
+    },
+
+    lives: {
+        type: Number,
+        default: 3
+    },
+
+    score: {
+        type: Number,
+        default: 0
+    },
+
+    hints: {
+        type: Number,
+        default: 1
+    },
+
+    keys: {
+        type: [String],
+        default: []
+    },
+
+    unlocked: {
+        type: Number,
+        default: 1
+    },
+
+    done: {
+        type: [Number],
+        default: []
+    },
+
+    best: {
+        type: mongoose.Schema.Types.Mixed,
+        default: {}
+    }
 
 }, {
-  timestamps: true
+    timestamps: true
 });
 
 // ============================================================
 // DATABASE INDEXES
 // ============================================================
 
-// Unique usernames, ignoring uppercase/lowercase differences
+// Unique username - ignores uppercase/lowercase differences.
 userSchema.index(
-  { usernameKey: 1 },
-  {
-    unique: true,
-    partialFilterExpression: {
-      usernameKey: { $type: 'string' }
+    { usernameKey: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            usernameKey: { $type: 'string' }
+        }
     }
-  }
 );
 
-// Unique email addresses, ignoring uppercase/lowercase differences
+// Unique email - ignores uppercase/lowercase differences.
 userSchema.index(
-  { emailKey: 1 },
-  {
-    unique: true,
-    partialFilterExpression: {
-      emailKey: { $type: 'string' }
+    { emailKey: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            emailKey: { $type: 'string' }
+        }
     }
-  }
 );
 
-// Unique Explorer IDs
+// Unique Explorer ID.
 userSchema.index(
-  { explorerId: 1 },
-  { unique: true }
+    { explorerId: 1 },
+    {
+        unique: true
+    }
 );
 
 // Automatically remove unverified registrations after 24 hours.
-// verificationCreatedAt is set when a new account is registered.
-userSchema.add({
-  verificationCreatedAt: {
-    type: Date,
-    default: null
-  }
-});
-
+// This requires verificationCreatedAt to be set during registration.
 userSchema.index(
-  { verificationCreatedAt: 1 },
-  {
-    expireAfterSeconds: 24 * 60 * 60,
-    partialFilterExpression: {
-      emailVerified: false,
-      verificationCreatedAt: { $type: 'date' }
+    { verificationCreatedAt: 1 },
+    {
+        expireAfterSeconds: 24 * 60 * 60,
+        partialFilterExpression: {
+            emailVerified: false,
+            verificationCreatedAt: { $type: 'date' }
+        }
     }
-  }
 );
 
 // ============================================================
@@ -205,7 +259,11 @@ userSchema.index(
 
 const User = mongoose.model('User', userSchema);
 
+// ============================================================
+// EXPORT
+// ============================================================
+
 module.exports = {
-  mongoose,
-  User
+    mongoose,
+    User
 };

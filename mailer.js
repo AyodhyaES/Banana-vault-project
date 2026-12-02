@@ -1,47 +1,165 @@
-// Sends the email verification code.
-// If email is not set up in .env, the code is printed in the server terminal
-// instead ("practice mode") and no real email is sent.
-const nodemailer = (() => {
-  try { return require('nodemailer'); } catch (e) { return null; }   // npm install nodemailer
-})();
 
-async function sendCode(to, username, code, minutes) {
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM } = process.env;
+// ============================================================
+// BANANA MYSTERY VAULT - MAILER.JS
+// Sends real email verification and login OTP codes using Gmail
+// No practice mode and no OTP printing in the terminal.
+// ============================================================
 
-  // Practice mode: no email settings (or nodemailer not installed)
-  if (!nodemailer || !SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
-    console.log(`[EMAIL PRACTICE MODE] Verification code for ${username} <${to}>: ${code}`);
-    return { sent: false };
-  }
+const nodemailer = require('nodemailer');
 
-  const port = Number(SMTP_PORT || 587);
-  const transport = nodemailer.createTransport({
-    host: SMTP_HOST,
-    port,
-    secure: port === 465,          // 465 = SSL, 587 = STARTTLS
-    auth: { user: SMTP_USER, pass: SMTP_PASS }
-  });
+const SMTP_HOST = process.env.SMTP_HOST || 'smtp.gmail.com';
+const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
+const SMTP_USER = process.env.SMTP_USER;
+const SMTP_PASS = process.env.SMTP_PASS;
+const MAIL_FROM = process.env.MAIL_FROM || SMTP_USER;
 
-  await transport.sendMail({
-    from: MAIL_FROM || SMTP_USER,
-    to,
-    subject: 'Your Banana Mystery Vault verification code',
-    text:
-      `Hi ${username},\n\n` +
-      `Your verification code is: ${code}\n\n` +
-      `It works for ${minutes} minutes. If you did not sign up, ignore this email.\n\n` +
-      `Banana Mystery Vault`,
-    html:
-      `<div style="font-family:Georgia,serif;max-width:420px;margin:auto;padding:24px;` +
-      `border:2px solid #f7c33c;border-radius:16px;background:#0b1433;color:#f4ecd8;text-align:center">` +
-      `<h2 style="color:#f7c33c;margin:0 0 8px">🍌 Banana Mystery Vault</h2>` +
-      `<p>Hi ${username}, your verification code is:</p>` +
-      `<p style="font-size:2rem;letter-spacing:.3em;font-weight:bold;color:#f7c33c;margin:12px 0">${code}</p>` +
-      `<p style="color:#a89bb8;font-size:.9rem">It works for ${minutes} minutes.<br>` +
-      `If you did not sign up, ignore this email.</p></div>`
-  });
+// Validate email configuration
+function validateConfig() {
+    if (!SMTP_USER || !SMTP_PASS) {
+        throw new Error(
+            'Email configuration missing. Set SMTP_USER and SMTP_PASS in .env.'
+        );
+    }
 
-  return { sent: true };
+    if (![465, 587].includes(SMTP_PORT)) {
+        throw new Error('SMTP_PORT must be 465 or 587.');
+    }
+}
+
+// Create Gmail transporter
+function createTransporter() {
+    validateConfig();
+
+    return nodemailer.createTransport({
+        host: SMTP_HOST,
+        port: SMTP_PORT,
+        secure: SMTP_PORT === 465,
+        auth: {
+            user: SMTP_USER,
+            pass: SMTP_PASS
+        }
+    });
+}
+
+// Escape HTML to prevent unsafe email content
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    })[character]);
+}
+
+// Send verification or login OTP email
+async function sendCode(to, username, code, minutes, purpose = 'verification') {
+    if (!to || !String(to).includes('@')) {
+        throw new Error('A valid recipient email address is required.');
+    }
+
+    if (!/^\d{6}$/.test(String(code))) {
+        throw new Error('The verification code must contain six digits.');
+    }
+
+    const safeUsername = escapeHtml(username || 'Player');
+    const safeCode = escapeHtml(code);
+    const safeMinutes = Number(minutes) || 5;
+
+    const isLogin = purpose.toLowerCase().includes('login');
+
+    const subject = isLogin
+        ? 'Your Banana Mystery Vault login code'
+        : 'Your Banana Mystery Vault verification code';
+
+    const heading = isLogin
+        ? 'Login Verification'
+        : 'Email Verification';
+
+    const message = isLogin
+        ? 'Use this code to complete your login.'
+        : 'Use this code to verify your email address.';
+
+    const transporter = createTransporter();
+
+    await transporter.sendMail({
+        from: {
+            name: 'Banana Mystery Vault',
+            address: MAIL_FROM
+        },
+        to: String(to).trim(),
+        subject,
+
+        text:
+            `Hello ${username || 'Player'},\n\n` +
+            `${message}\n\n` +
+            `Your one-time verification code is: ${code}\n\n` +
+            `This code expires in ${safeMinutes} minutes.\n\n` +
+            `If you did not request this code, please ignore this email.\n\n` +
+            `Banana Mystery Vault`,
+
+        html: `
+            <!DOCTYPE html>
+            <html>
+            <body style="
+                margin:0;
+                padding:30px;
+                background:#10172d;
+                font-family:Arial,sans-serif;
+                color:#f4ecd8;
+            ">
+                <div style="
+                    max-width:440px;
+                    margin:auto;
+                    padding:30px;
+                    border:2px solid #f7c33c;
+                    border-radius:18px;
+                    background:#17213d;
+                    text-align:center;
+                ">
+                    <h1 style="color:#f7c33c;">
+                        🍌 Banana Mystery Vault
+                    </h1>
+
+                    <h2>${heading}</h2>
+
+                    <p>Hello ${safeUsername},</p>
+
+                    <p>${message}</p>
+
+                    <div style="
+                        margin:25px 0;
+                        padding:18px;
+                        background:#0b1433;
+                        border-radius:12px;
+                        color:#f7c33c;
+                        font-size:32px;
+                        font-weight:bold;
+                        letter-spacing:8px;
+                    ">
+                        ${safeCode}
+                    </div>
+
+                    <p style="color:#c8c2d5;">
+                        This code expires in
+                        <strong>${safeMinutes} minutes</strong>.
+                    </p>
+
+                    <p style="
+                        margin-top:25px;
+                        font-size:12px;
+                        color:#aaa;
+                    ">
+                        If you did not request this code,
+                        please ignore this email.
+                    </p>
+                </div>
+            </body>
+            </html>
+        `
+    });
+
+    return { sent: true };
 }
 
 module.exports = { sendCode };

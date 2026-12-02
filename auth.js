@@ -14,689 +14,930 @@ const mailer = require('./mailer');
 
 const router = express.Router();
 
-//JWT Secret and Cookie Configuration
-const SECRET = process.env.JWT_SECRET || 'change-this-jwt-secret';
+// ------------------------------------------------------------
+// CONFIGURATION
+// ------------------------------------------------------------
 
-const COOKIE = {
-  httpOnly: true,   //Prevents JavaScript from accessing the cookie.
-  sameSite: 'lax', //Helps protect against cross-site request attacks.
-  secure: process.env.NODE_ENV === 'production', //Sends cookies over HTTPS in production.
-  maxAge: 7 * 24 * 60 * 60 * 1000 //Sets the cookie lifetime to seven days.
-};
+const SECRET = process.env.JWT_SECRET;
 
-
-// ---------- Two-factor authentication (TOTP, RFC 6238) ----------
-// Works with Google Authenticator, Microsoft Authenticator and Authy.
-const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-const STEP = 30; // a new code every 30 seconds
-
-const b32encode = buf => {
-  let bits = '', out = '';
-  for (const byte of buf) bits += byte.toString(2).padStart(8, '0');
-  for (let i = 0; i < bits.length; i += 5)
-    out += B32[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)];
-  return out;
-};
-
-const b32decode = text => {
-  let bits = '';
-  for (const ch of text.replace(/=+$/, '').toUpperCase()) {
-    const v = B32.indexOf(ch);
-    if (v >= 0) bits += v.toString(2).padStart(5, '0');
-  }
-  const bytes = [];
-  for (let i = 0; i + 8 <= bits.length; i += 8)
-    bytes.push(parseInt(bits.slice(i, i + 8), 2));
-  return Buffer.from(bytes);
-};
-
-// 6-digit code for one time step
-const totpCode = (secret, step) => {
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(step));
-  const h = crypto.createHmac('sha1', b32decode(secret)).update(counter).digest();
-  const o = h[h.length - 1] & 15;
-  const n = ((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3];
-  return String(n % 1000000).padStart(6, '0');
-};
-
-// Returns the matching time step, or 0 if the code is wrong or was already used.
-// One step before and after is accepted for small clock differences.
-const checkTotp = (user, code) => {
-  const c = String(code || '').replace(/\s/g, '');
-  if (!/^\d{6}$/.test(c) || !user.twoFactorSecret) return 0;
-  const now = Math.floor(Date.now() / 1000 / STEP);
-  for (const step of [now - 1, now, now + 1]) {
-    if (step > (user.twoFactorLastStep || 0) &&
-        crypto.timingSafeEqual(Buffer.from(totpCode(user.twoFactorSecret, step)), Buffer.from(c)))
-      return step;
-  }
-  return 0;
-};
-
-// Public player information.
-
-const pub = u => ({
-  username: u.username,
-  name: u.username,
-  explorerId: u.explorerId,
-  avatar: u.avatar,
-  joined: u.createdAt,
-  coins: u.coins,
-  lives: u.lives,
-  score: u.score,
-  hints: u.hints,
-  keys: u.keys,
-  unlocked: u.unlocked,
-  done: u.done,
-  best: u.best || {},
-  twoFactor: !!u.twoFactorEnabled
-});
-
-//Dtabase  connection middleware
-const dbUp = (req, res, next) => {
-  if (mongoose.connection.readyState !== 1) {
-    return sendError(
-      res,
-      503,
-      'MongoDB is not connected. Please try again later.'
+if (!SECRET || SECRET.length < 32) {
+    throw new Error(
+        'JWT_SECRET must be configured in .env with at least 32 characters.'
     );
-  }
-
-  next();
 }
 
-function createSession(res, user) {
-  const token = jwt.sign(
-    { userId: String(user._id) },
-    JWT_SECRET,
-    { expiresIn: '7d' }
-  );
+const COOKIE_NAME = 'token';
 
-  res.cookie('bmv_token', token, cookieOptions);
-}
-
-function resendWait(sentAt) {
-  const elapsed = Math.floor(
-    (Date.now() - Number(sentAt || 0)) / 1000
-  );
-
-  return Math.max(0, RESEND_SECONDS - elapsed);
-}
-
-// ============================================================
-// AUTHENTICATION MIDDLEWARE
-// ============================================================
-
-async function requireAuth(req, res, next) {
-  const token = req.cookies?.bmv_token;
-
-  if (!token) {
-    return sendError(res, 401, 'Please log in first.');
-  }
-
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-
-    const user = await User.findById(payload.userId);
-
-    if (!user || !user.emailVerified) {
-      return sendError(res, 401, 'Your session is invalid. Please log in again.');
-    }
-
-    req.user = user;
-    next();
-  } catch (err) {
-    res.status(401).json({ error: 'Not logged in' });
-  }
-};
-
-// JWT session management 
-// Creates a JWT using the player's database ID and stores it in a cookie.
-const setSession = (res, user) => {
-  const token = jwt.sign(
-    { id: user._id.toString() },
-    SECRET,
-    { expiresIn: '7d' }
-  );
-
-  return res.cookie('token', token, COOKIE);
-};
-
-//Health Check Route
-router.get('/health', (req, res) => {
-  res.json({
-    ok: true,
-    db: mongoose.connection.readyState === 1
-  });
-});
-
-// ---------- Email verification at sign-up ----------
-const CODE_MINUTES = 10;     // a code works for 10 minutes
-const CODE_TRIES = 5;        // 5 wrong tries, then a new code is needed
-const RESEND_SECONDS = 60;   // wait before asking for another code
-
-// Simple, safe email check (no spaces or HTML characters)
-const EMAIL_RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
-
-// "alex@gmail.com" -> "a***@gmail.com"
-const maskEmail = e => String(e || '').replace(/^(.)[^@]*(@.*)$/, '$1***$2');
-
-// Codes are saved scrambled (HMAC), never as plain numbers.
-const hashCode = (id, code) =>
-  crypto.createHmac('sha256', SECRET).update(String(id) + ':' + code).digest('hex');
-
-// Makes a new 6-digit code, saves it scrambled with an expiry time, and emails it.
-const sendNewCode = async user => {
-  const code = String(crypto.randomInt(100000, 1000000));
-
-  user.emailCodeHash = hashCode(code);
-  user.emailCodeExpires = Date.now() + CODE_MINUTES * 60 * 1000;
-  user.emailCodeTries = 0;
-  user.emailCodeSentAt = Date.now();
-
-  await user.save();
-
-  try {
-    await mailer.sendCode(
-      user.email,
-      user.username,
-      code,
-      CODE_MINUTES,
-      'signup'
-    );
-  } catch (error) {
-    user.emailCodeHash = '';
-    user.emailCodeExpires = 0;
-    user.emailCodeTries = 0;
-    user.emailCodeSentAt = 0;
-
-    await user.save();
-
-    throw error;
-  }
-}
-
-async function sendLoginCode(user) {
-  const code = generateCode();
-
-  user.emailOtpHash = hashCode(code);
-  user.emailOtpExpires = Date.now() + OTP_MINUTES * 60 * 1000;
-  user.emailOtpTries = 0;
-  user.emailOtpSentAt = Date.now();
-
-  await user.save();
-
-  await mailer.sendCode(user.email, user.username, code, CODE_MINUTES);
-};
-
-// Finds a player by username and checks the password (null if wrong).
-const findWithPassword = async body => {
-  const user = await User.findOne({
-    usernameKey: String(body.username || '').trim().toLowerCase()
-  });
-
-  if (!user || !(await bcrypt.compare(String(body.password || ''), user.passwordHash)))
-    return null;
-
-  return user;
-};
-
-// Registration route: creates an UNVERIFIED account and emails a 6-digit code.
-router.post('/register', dbUp, async (req, res) => {
-  try {
-    const username = cleanUsername(req.body.username);
-    const usernameKey = username.toLowerCase();
-    const email = cleanEmail(req.body.email);
-    const password = String(req.body.password || '');
-    const avatar = Number(req.body.avatar ?? 0);
-
-    if (username.length < 3 || username.length > 16) {
-      return sendError(res, 400, 'Username must contain 3 to 16 characters.');
-    }
-
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-      return sendError(res, 400, 'Username can only contain letters, numbers and underscores.');
-    }
-
-    if (!validEmail(email) || email.length > 254) {
-      return sendError(res, 400, 'Please enter a valid email address.');
-    }
-
-    if (password.length < 8 || password.length > 72) {
-      return sendError(res, 400, 'Password must contain 8 to 72 characters.');
-    }
-
-    if (!Number.isInteger(avatar) || avatar < 0 || avatar > 5) {
-      return sendError(res, 400, 'Please select a valid avatar.');
-    }
-
-    const existing = await User.findOne({
-      $or: [
-        { usernameKey },
-        { emailKey: email }
-      ]
-    });
-
-    if (existing) {
-      return sendError(res, 409, 'Username or email is already registered.');
-    }
-
-    // Explorer ID: pick a random number until no other player has it.
-    let explorerId;
-    do {
-      explorerId = 'BMV-' + crypto.randomInt(10000, 100000);
-    } while (await User.exists({ explorerId }));
-
-    const user = new User({
-      username,
-      usernameKey,
-      passwordHash,
-      explorerId,
-      avatar,
-      email,
-      emailKey: email,
-      emailVerified: false,
-      verificationCreatedAt: new Date()
-    });
-
-    await user.save();
-
-    let mail;
-    try {
-      await sendNewCode(user);
-    } catch (mailErr) {
-      console.error('Email error:', mailErr.message);
-      await User.deleteOne({ _id: user._id });   // so the player can try again
-      return res.status(502).json({
-        error: 'Could not send the email. Check the address and try again.'
-      });
-    }
-
-    return res.status(201).json({
-      ok: true,
-      verify: true,
-      email: maskEmail(email)
-    });
-
-  } catch (error) {
-    console.error('[REGISTER]', error);
-
-    if (err.code === 11000) {
-      return res.status(409).json({
-        error: err.keyPattern && err.keyPattern.emailKey
-          ? 'That email is already used.'
-          : 'That username is taken.'
-      });
-    }
-
-    return sendError(res, 500, 'Registration failed. Please try again.');
-  }
-});
-
-// EXPLORER ID PREVIEW: a free ID to show on the register page
-router.get('/explorer-id', dbUp, async (req, res) => {
-  try {
-    res.json({ explorerId: await freeExplorerId() });
-  } catch (err) {
-    res.status(500).json({ error: 'Could not make an Explorer ID.' });
-  }
-});
-
-// ============================================================
-// VERIFY EMAIL
-// POST /api/verify-email
-// ============================================================
-
-router.post('/verify-email', async (req, res) => {
-  try {
-    const usernameKey = cleanUsername(req.body.username).toLowerCase();
-    const password = String(req.body.password || '');
-    const code = String(req.body.code || '').trim();
-
-    const user = await User.findOne({ usernameKey });
-
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
-      return sendError(res, 400, 'Incorrect username or password.');
-    }
-
-    if (user.emailVerified) {
-      return sendError(res, 400, 'Your email is already verified. Please log in.');
-    }
-
-    const result = await verifyCode(user, code, 'signup');
-
-    if (!result.ok) {
-      return sendError(res, 400, result.message);
-    }
-
-    user.emailVerified = true;
-    user.verificationCreatedAt = null;
-
-    await user.save();
-
-    createSession(res, user);
-
-    return res.json({
-      ok: true,
-      user: publicUser(user),
-      message: 'Your email has been verified successfully.'
-    });
-
-  } catch (error) {
-    console.error('[VERIFY EMAIL]', error);
-    return sendError(res, 500, 'Email verification failed.');
-  }
-});
-
-// ============================================================
-// RESEND REGISTRATION CODE
-// POST /api/resend-code
-// ============================================================
-
-router.post('/resend-code', async (req, res) => {
-  try {
-    const usernameKey = cleanUsername(req.body.username).toLowerCase();
-    const password = String(req.body.password || '');
-
-    const user = await User.findOne({ usernameKey });
-
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
-      return sendError(res, 400, 'Incorrect username or password.');
-    }
-
-    if (user.emailVerified) {
-      return sendError(res, 400, 'Your email is already verified.');
-    }
-
-    const wait = resendWait(user.emailCodeSentAt);
-
-    if (wait > 0) {
-      return res.status(429).json({
-        error: 'Please wait ' + wait + ' seconds before asking for a new code.'
-      });
-    }
-
-    try {
-      await sendNewCode(user);
-    } catch (mailErr) {
-      console.error('Email error:', mailErr.message);
-      return res.status(502).json({ error: 'Could not send the email.' });
-    }
-
-    res.json({ ok: true, email: maskEmail(user.email) });
-
-  } catch (error) {
-    console.error('[RESEND REGISTRATION CODE]', error.message);
-    return sendError(res, 502, 'Could not send a new verification email.');
-  }
-});
-
-// ============================================================
-// LOGIN - PASSWORD AND EMAIL OTP
-// POST /api/login
-// ============================================================
-
-router.post('/login', async (req, res) => {
-  try {
-    const usernameKey = cleanUsername(req.body.username).toLowerCase();
-    const password = String(req.body.password || '');
-    const code = String(req.body.code || '').trim();
-
-    const user = await User.findOne({ usernameKey });
-
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
-      return sendError(res, 400, 'Incorrect username or password.');
-    }
-
-    if (!user.email || !user.emailVerified) {
-      return res.status(403).json({
-        ok: false,
-        verify: true,
-        error: 'Please verify your email before logging in.',
-        message: 'Please verify your email before logging in.'
-      });
-    }
-
-    // Two-factor: the password is right, now the 6-digit code is needed.
-    if (user.twoFactorEnabled) {
-      const code = String(req.body.code || '').trim();
-
-      if (!code) return res.json({ twoFactor: true });   // no session yet
-
-      const step = checkTotp(user, code);
-
-      if (!step) {
-        return res.status(401).json({
-          error: 'Wrong code. Try the newest code from your app.',
-          twoFactor: true
-        });
-      }
-
-      user.twoFactorLastStep = step;
-      await user.save();
-    }
-
-    setSession(res, user);
-
-    res.json({
-      user: pub(user)
-    });
-
-  } catch (err) {
-    console.error('Login error:', err.message);
-
-    res.status(500).json({
-      error: 'Login failed.'
-    });
-  }
-});
-
-// TWO-FACTOR: step 1 - make a secret key for the authenticator app
-router.post('/2fa/setup', dbUp, auth, async (req, res) => {
-  try {
-    if (req.user.twoFactorEnabled) {
-      return res.status(400).json({
-        error: 'Two-step login is already on.'
-      });
-    }
-
-    const secret = b32encode(crypto.randomBytes(20));
-
-    req.user.twoFactorSecret = secret;   // not active until a code is confirmed
-    req.user.twoFactorLastStep = 0;
-    await req.user.save();
-
-    const issuer = 'Banana Mystery Vault';
-    const otpauth =
-      'otpauth://totp/' + encodeURIComponent(issuer + ':' + req.user.username) +
-      '?secret=' + secret + '&issuer=' + encodeURIComponent(issuer);
-
-    // Optional QR image: works if the "qrcode" package is installed (npm install qrcode).
-    let qr = null;
-    try { qr = await require('qrcode').toDataURL(otpauth); } catch (e) {}
-
-    res.json({ secret, otpauth, qr });
-
-  } catch (err) {
-    console.error('2FA setup error:', err.message);
-    res.status(500).json({ error: 'Could not start the set-up.' });
-  }
-});
-
-// TWO-FACTOR: step 2 - the player types the first code to prove it works
-router.post('/2fa/enable', dbUp, auth, async (req, res) => {
-  try {
-    const step = checkTotp(req.user, req.body.code);
-
-    if (!step) {
-      return res.status(400).json({
-        error: 'That code is not correct. Try the newest code.'
-      });
-    }
-
-    req.user.twoFactorEnabled = true;
-    req.user.twoFactorLastStep = step;
-    await req.user.save();
-
-    res.json({ ok: true });
-
-  } catch (err) {
-    console.error('2FA enable error:', err.message);
-    res.status(500).json({ error: 'Could not turn on two-step login.' });
-  }
-});
-
-// TWO-FACTOR: turning it off needs the password AND a current code
-router.post('/2fa/disable', dbUp, auth, async (req, res) => {
-  try {
-    const passwordOk = await bcrypt.compare(
-      String(req.body.password || ''),
-      req.user.passwordHash
-    );
-    const step = checkTotp(req.user, req.body.code);
-
-    if (!req.user.twoFactorEnabled || !passwordOk || !step) {
-      return res.status(401).json({
-        error: 'Wrong password or code.'
-      });
-    }
-
-    req.user.twoFactorEnabled = false;
-    req.user.twoFactorSecret = '';
-    req.user.twoFactorLastStep = 0;
-    await req.user.save();
-
-    res.json({ ok: true });
-
-  } catch (err) {
-    console.error('2FA disable error:', err.message);
-    res.status(500).json({ error: 'Could not turn off two-step login.' });
-  }
-});
-
-// ============================================================
-// CURRENT PLAYER
-// GET /api/me
-// ============================================================
-
-router.get('/me', requireAuth, (req, res) => {
-  return res.json({
-    ok: true,
-    user: publicUser(req.user)
-  });
-});
-
-// ============================================================
-// LOGOUT
-// POST /api/logout
-// ============================================================
-
-router.post('/logout', (req, res) => {
-  res.clearCookie('bmv_token', {
+const COOKIE_OPTIONS = {
     httpOnly: true,
-    secure: production,
-    sameSite: production ? 'none' : 'lax',
-    path: '/'
-  });
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000
+};
 
-  return res.json({
-    ok: true,
-    message: 'Logged out successfully.'
-  });
-});
+const EMAIL_CODE_MINUTES = 10;
+const LOGIN_CODE_MINUTES = 5;
+const RESEND_WAIT_MS = 60 * 1000;
+const MAX_CODE_TRIES = 5;
 
-// ============================================================
-// SAVE PLAYER PROGRESS
-// POST /api/progress
-// ============================================================
+// ------------------------------------------------------------
+// GENERAL HELPERS
+// ------------------------------------------------------------
 
-router.post('/progress', requireAuth, async (req, res) => {
-  try {
-    const user = req.user;
-    const body = req.body || {};
+function cleanUsername(value) {
+    return String(value || '').trim();
+}
 
-    const fields = [
-      'coins',
-      'lives',
-      'score',
-      'hints',
-      'unlocked'
-    ];
+function cleanEmail(value) {
+    return String(value || '').trim().toLowerCase();
+}
 
-    for (const field of fields) {
-      if (body[field] !== undefined) {
-        const value = Number(body[field]);
+function validUsername(value) {
+    return /^[a-zA-Z0-9_]{3,16}$/.test(value);
+}
 
-        if (!Number.isFinite(value) || value < 0) {
-          return sendError(res, 400, `Invalid ${field} value.`);
+function validEmail(value) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function dbUp(res) {
+    if (mongoose.connection.readyState !== 1) {
+        res.status(503).json({
+            ok: false,
+            error: 'Database is not connected. Please try again.'
+        });
+        return false;
+    }
+
+    return true;
+}
+
+function generateCode() {
+    return String(crypto.randomInt(100000, 1000000));
+}
+
+function hashCode(code) {
+    return crypto
+        .createHmac('sha256', SECRET)
+        .update(String(code))
+        .digest('hex');
+}
+
+function safeCompare(a, b) {
+    if (!a || !b) return false;
+
+    const first = Buffer.from(String(a), 'hex');
+    const second = Buffer.from(String(b), 'hex');
+
+    if (first.length !== second.length) return false;
+
+    return crypto.timingSafeEqual(first, second);
+}
+
+function maskEmail(email) {
+    if (!email || !email.includes('@')) return '';
+
+    const [name, domain] = email.split('@');
+
+    const visible = name.slice(0, 2);
+    const hidden = '*'.repeat(Math.max(2, name.length - visible.length));
+
+    return `${visible}${hidden}@${domain}`;
+}
+
+function publicUser(user) {
+    return {
+        id: String(user._id),
+        username: user.username,
+        explorerId: user.explorerId,
+        email: maskEmail(user.email),
+        emailVerified: Boolean(user.emailVerified),
+        avatar: user.avatar,
+        coins: user.coins,
+        lives: user.lives,
+        score: user.score,
+        hints: user.hints,
+        keys: user.keys,
+        unlocked: user.unlocked,
+        done: user.done,
+        best: user.best
+    };
+}
+
+function resendWait(lastSentAt) {
+    if (!lastSentAt) return 0;
+
+    const elapsed = Date.now() - new Date(lastSentAt).getTime();
+
+    return Math.max(0, RESEND_WAIT_MS - elapsed);
+}
+
+async function freeExplorerId() {
+    for (let attempt = 0; attempt < 10; attempt++) {
+        const number = crypto.randomInt(10000, 100000);
+        const explorerId = `BMV-${number}`;
+
+        const exists = await User.exists({ explorerId });
+
+        if (!exists) return explorerId;
+    }
+
+    throw new Error('Could not generate a unique Explorer ID.');
+}
+
+function handleDuplicate(error, res) {
+    if (error && error.code === 11000) {
+        const field = Object.keys(error.keyPattern || {})[0];
+
+        let message = 'This account information is already registered.';
+
+        if (field === 'usernameKey') {
+            message = 'That username is already taken.';
         }
 
-        user[field] = Math.floor(value);
-      }
+        if (field === 'emailKey') {
+            message = 'That email address is already registered.';
+        }
+
+        return res.status(409).json({
+            ok: false,
+            error: message
+        });
     }
 
-    if (Array.isArray(body.keys)) {
-      user.keys = body.keys
-        .filter(value => typeof value === 'string')
-        .slice(0, 30);
+    return false;
+}
+
+// ------------------------------------------------------------
+// SESSION HELPERS
+// ------------------------------------------------------------
+
+function setSession(res, user) {
+    const token = jwt.sign(
+        {
+            id: String(user._id)
+        },
+        SECRET,
+        {
+            expiresIn: '7d'
+        }
+    );
+
+    res.cookie(COOKIE_NAME, token, COOKIE_OPTIONS);
+}
+
+function auth(req, res, next) {
+    const token = req.cookies && req.cookies[COOKIE_NAME];
+
+    if (!token) {
+        return res.status(401).json({
+            ok: false,
+            error: 'Please log in first.'
+        });
     }
 
-    if (Array.isArray(body.done)) {
-      user.done = body.done
-        .map(Number)
-        .filter(value => Number.isInteger(value) && value > 0)
-        .slice(0, 100);
-    }
+    try {
+        const decoded = jwt.verify(token, SECRET);
 
-    if (
-      body.best &&
-      typeof body.best === 'object' &&
-      !Array.isArray(body.best)
-    ) {
-      user.best = body.best;
+        User.findById(decoded.id)
+            .then(user => {
+                if (!user || !user.emailVerified) {
+                    res.clearCookie(COOKIE_NAME, {
+                        httpOnly: true,
+                        secure: process.env.NODE_ENV === 'production',
+                        sameSite: 'lax',
+                        path: '/'
+                    });
+
+                    return res.status(401).json({
+                        ok: false,
+                        error: 'Your account is not verified. Please log in again.'
+                    });
+                }
+
+                req.user = user;
+                next();
+            })
+            .catch(() => {
+                res.status(500).json({
+                    ok: false,
+                    error: 'Could not verify your session.'
+                });
+            });
+
+    } catch (error) {
+        return res.status(401).json({
+            ok: false,
+            error: 'Your session has expired. Please log in again.'
+        });
+    }
+}
+
+// ------------------------------------------------------------
+// SEND EMAIL CODE
+// ------------------------------------------------------------
+
+async function sendEmailCode(user, purpose) {
+    const isLogin = purpose === 'login';
+
+    const code = generateCode();
+    const now = new Date();
+
+    if (isLogin) {
+        user.emailOtpHash = hashCode(code);
+        user.emailOtpExpires = new Date(
+            now.getTime() + LOGIN_CODE_MINUTES * 60 * 1000
+        );
+        user.emailOtpTries = 0;
+        user.emailOtpSentAt = now;
+    } else {
+        user.emailCodeHash = hashCode(code);
+        user.emailCodeExpires = new Date(
+            now.getTime() + EMAIL_CODE_MINUTES * 60 * 1000
+        );
+        user.emailCodeTries = 0;
+        user.emailCodeSentAt = now;
     }
 
     await user.save();
 
-    return res.json({
-      ok: true,
-      user: publicUser(user)
-    });
+    try {
+        const result = await mailer.sendCode(
+            user.email,
+            user.username,
+            code,
+            isLogin ? LOGIN_CODE_MINUTES : EMAIL_CODE_MINUTES,
+            purpose
+        );
 
-  } catch (error) {
-    console.error('[SAVE PROGRESS]', error);
-    return sendError(res, 500, 'Could not save player progress.');
-  }
+        if (!result || result.sent !== true) {
+            throw new Error('Email provider did not confirm delivery.');
+        }
+
+        return true;
+
+    } catch (error) {
+        // Invalidate the code if the email could not be sent.
+        if (isLogin) {
+            user.emailOtpHash = undefined;
+            user.emailOtpExpires = undefined;
+            user.emailOtpTries = 0;
+        } else {
+            user.emailCodeHash = undefined;
+            user.emailCodeExpires = undefined;
+            user.emailCodeTries = 0;
+        }
+
+        await user.save();
+
+        console.error('[EMAIL ERROR]', error.message);
+
+        throw new Error(
+            'Could not send the email. Check your Gmail SMTP settings.'
+        );
+    }
+}
+
+// ------------------------------------------------------------
+// GET HEALTH
+// ------------------------------------------------------------
+
+router.get('/health', (req, res) => {
+    res.json({
+        ok: true,
+        database: mongoose.connection.readyState === 1
+            ? 'connected'
+            : 'disconnected'
+    });
 });
 
-// ============================================================
+// ------------------------------------------------------------
+// GET EXPLORER ID
+// ------------------------------------------------------------
+
+router.get('/explorer-id', async (req, res) => {
+    try {
+        if (!dbUp(res)) return;
+
+        const explorerId = await freeExplorerId();
+
+        res.json({
+            ok: true,
+            explorerId
+        });
+
+    } catch (error) {
+        console.error('[EXPLORER ID]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: 'Could not generate an Explorer ID.'
+        });
+    }
+});
+
+// ------------------------------------------------------------
+// REGISTER
+// ------------------------------------------------------------
+
+router.post('/register', async (req, res) => {
+    try {
+        if (!dbUp(res)) return;
+
+        const username = cleanUsername(req.body.username);
+        const email = cleanEmail(req.body.email);
+        const password = String(req.body.password || '');
+        const avatar = Number(req.body.avatar ?? 0);
+
+        if (!validUsername(username)) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Username must be 3–16 characters and use only letters, numbers or underscores.'
+            });
+        }
+
+        if (!validEmail(email)) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Please enter a valid email address.'
+            });
+        }
+
+        if (password.length < 8 || password.length > 128) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Password must contain 8–128 characters.'
+            });
+        }
+
+        if (!Number.isInteger(avatar) || avatar < 0 || avatar > 5) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Please select a valid avatar.'
+            });
+        }
+
+        const usernameKey = username.toLowerCase();
+        const emailKey = email;
+
+        const existing = await User.findOne({
+            $or: [
+                { usernameKey },
+                { emailKey }
+            ]
+        });
+
+        if (existing) {
+            return res.status(409).json({
+                ok: false,
+                error: existing.usernameKey === usernameKey
+                    ? 'That username is already taken.'
+                    : 'That email address is already registered.'
+            });
+        }
+
+        const explorerId = await freeExplorerId();
+
+        const user = await User.create({
+            username,
+            usernameKey,
+            email,
+            emailKey,
+            emailVerified: false,
+            verificationCreatedAt: new Date(),
+            passwordHash: await bcrypt.hash(password, 12),
+            explorerId,
+            avatar
+        });
+
+        await sendEmailCode(user, 'verification');
+
+        res.status(201).json({
+            ok: true,
+            message: 'Account created. Check your email for the verification code.',
+            requiresVerification: true,
+            username: user.username,
+            email: maskEmail(user.email),
+            explorerId: user.explorerId
+        });
+
+    } catch (error) {
+        if (handleDuplicate(error, res)) return;
+
+        console.error('[REGISTER]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: error.message.includes('Could not send the email')
+                ? error.message
+                : 'Registration failed. Please try again.'
+        });
+    }
+});
+
+// ------------------------------------------------------------
+// VERIFY REGISTRATION EMAIL
+// ------------------------------------------------------------
+
+router.post('/verify-email', async (req, res) => {
+    try {
+        if (!dbUp(res)) return;
+
+        const identifier = cleanEmail(
+            req.body.email || req.body.username
+        );
+
+        const code = String(req.body.code || '').trim();
+
+        if (!identifier || !/^\d{6}$/.test(code)) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Enter your account email or username and six-digit code.'
+            });
+        }
+
+        const isEmail = identifier.includes('@');
+
+        const user = await User.findOne(
+            isEmail
+                ? { emailKey: identifier }
+                : { usernameKey: identifier.toLowerCase() }
+        );
+
+        if (!user) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Account or verification code is incorrect.'
+            });
+        }
+
+        if (user.emailVerified) {
+            return res.json({
+                ok: true,
+                message: 'Your email is already verified.'
+            });
+        }
+
+        if (!user.emailCodeHash || !user.emailCodeExpires) {
+            return res.status(400).json({
+                ok: false,
+                error: 'No active verification code. Please request a new code.'
+            });
+        }
+
+        if (new Date(user.emailCodeExpires).getTime() < Date.now()) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Verification code expired. Please request a new code.'
+            });
+        }
+
+        if ((user.emailCodeTries || 0) >= MAX_CODE_TRIES) {
+            return res.status(429).json({
+                ok: false,
+                error: 'Too many incorrect codes. Request a new code.'
+            });
+        }
+
+        if (!safeCompare(hashCode(code), user.emailCodeHash)) {
+            user.emailCodeTries = (user.emailCodeTries || 0) + 1;
+            await user.save();
+
+            return res.status(400).json({
+                ok: false,
+                error: 'Incorrect verification code.'
+            });
+        }
+
+        user.emailVerified = true;
+        user.verificationCreatedAt = null;
+        user.emailCodeHash = undefined;
+        user.emailCodeExpires = undefined;
+        user.emailCodeTries = 0;
+
+        await user.save();
+
+        res.json({
+            ok: true,
+            message: 'Email verified successfully. You can now log in.'
+        });
+
+    } catch (error) {
+        console.error('[VERIFY EMAIL]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: 'Could not verify your email.'
+        });
+    }
+});
+
+// ------------------------------------------------------------
+// RESEND REGISTRATION EMAIL CODE
+// ------------------------------------------------------------
+
+router.post('/resend-code', async (req, res) => {
+    try {
+        if (!dbUp(res)) return;
+
+        const identifier = cleanEmail(
+            req.body.email || req.body.username
+        );
+
+        if (!identifier) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Enter your email address or username.'
+            });
+        }
+
+        const isEmail = identifier.includes('@');
+
+        const user = await User.findOne(
+            isEmail
+                ? { emailKey: identifier }
+                : { usernameKey: identifier.toLowerCase() }
+        );
+
+        if (!user || user.emailVerified) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Account not found or already verified.'
+            });
+        }
+
+        const wait = resendWait(user.emailCodeSentAt);
+
+        if (wait > 0) {
+            return res.status(429).json({
+                ok: false,
+                error: `Please wait ${Math.ceil(wait / 1000)} seconds before requesting another code.`
+            });
+        }
+
+        await sendEmailCode(user, 'verification');
+
+        res.json({
+            ok: true,
+            message: 'A new verification email has been sent.'
+        });
+
+    } catch (error) {
+        console.error('[RESEND CODE]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: error.message.includes('Could not send the email')
+                ? error.message
+                : 'Could not resend the verification code.'
+        });
+    }
+});
+
+// ------------------------------------------------------------
+// LOGIN WITH USERNAME/EMAIL AND PASSWORD
+// Sends an email OTP after the password is correct.
+// ------------------------------------------------------------
+
+router.post('/login', async (req, res) => {
+    try {
+        if (!dbUp(res)) return;
+
+        const identifier = String(
+            req.body.username || req.body.email || ''
+        ).trim();
+
+        const password = String(req.body.password || '');
+
+        if (!identifier || !password) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Enter your username/email and password.'
+            });
+        }
+
+        const isEmail = identifier.includes('@');
+
+        const user = await User.findOne(
+            isEmail
+                ? { emailKey: cleanEmail(identifier) }
+                : { usernameKey: identifier.toLowerCase() }
+        );
+
+        if (!user) {
+            return res.status(401).json({
+                ok: false,
+                error: 'Invalid username/email or password.'
+            });
+        }
+
+        const passwordCorrect = await bcrypt.compare(
+            password,
+            user.passwordHash
+        );
+
+        if (!passwordCorrect) {
+            return res.status(401).json({
+                ok: false,
+                error: 'Invalid username/email or password.'
+            });
+        }
+
+        if (!user.emailVerified) {
+            return res.status(403).json({
+                ok: false,
+                error: 'Please verify your email address before logging in.',
+                requiresVerification: true
+            });
+        }
+
+        const wait = resendWait(user.emailOtpSentAt);
+
+        if (wait > 0) {
+            return res.status(429).json({
+                ok: false,
+                error: `Please wait ${Math.ceil(wait / 1000)} seconds before requesting another login code.`
+            });
+        }
+
+        await sendEmailCode(user, 'login');
+
+        res.json({
+            ok: true,
+            requiresOtp: true,
+            message: 'A login verification code has been sent to your email.',
+            email: maskEmail(user.email)
+        });
+
+    } catch (error) {
+        console.error('[LOGIN]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: error.message.includes('Could not send the email')
+                ? error.message
+                : 'Login failed. Please try again.'
+        });
+    }
+});
+
+// ------------------------------------------------------------
+// COMPLETE LOGIN WITH EMAIL OTP
+// ------------------------------------------------------------
+
+router.post('/login/email-code', async (req, res) => {
+    try {
+        if (!dbUp(res)) return;
+
+        const identifier = String(
+            req.body.username || req.body.email || ''
+        ).trim();
+
+        const code = String(req.body.code || '').trim();
+
+        if (!identifier || !/^\d{6}$/.test(code)) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Enter your username/email and six-digit login code.'
+            });
+        }
+
+        const isEmail = identifier.includes('@');
+
+        const user = await User.findOne(
+            isEmail
+                ? { emailKey: cleanEmail(identifier) }
+                : { usernameKey: identifier.toLowerCase() }
+        );
+
+        if (!user || !user.emailVerified) {
+            return res.status(401).json({
+                ok: false,
+                error: 'Invalid account or login code.'
+            });
+        }
+
+        if (!user.emailOtpHash || !user.emailOtpExpires) {
+            return res.status(400).json({
+                ok: false,
+                error: 'No active login code. Please log in again.'
+            });
+        }
+
+        if (new Date(user.emailOtpExpires).getTime() < Date.now()) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Login code expired. Please log in again.'
+            });
+        }
+
+        if ((user.emailOtpTries || 0) >= MAX_CODE_TRIES) {
+            return res.status(429).json({
+                ok: false,
+                error: 'Too many incorrect codes. Please log in again.'
+            });
+        }
+
+        if (!safeCompare(hashCode(code), user.emailOtpHash)) {
+            user.emailOtpTries = (user.emailOtpTries || 0) + 1;
+            await user.save();
+
+            return res.status(400).json({
+                ok: false,
+                error: 'Incorrect login verification code.'
+            });
+        }
+
+        user.emailOtpHash = undefined;
+        user.emailOtpExpires = undefined;
+        user.emailOtpTries = 0;
+        user.emailOtpSentAt = null;
+
+        await user.save();
+
+        setSession(res, user);
+
+        res.json({
+            ok: true,
+            message: 'Login successful.',
+            user: publicUser(user)
+        });
+
+    } catch (error) {
+        console.error('[LOGIN OTP]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: 'Could not complete login.'
+        });
+    }
+});
+
+// ------------------------------------------------------------
+// GET CURRENT LOGGED-IN PLAYER
+// ------------------------------------------------------------
+
+router.get('/me', auth, (req, res) => {
+    res.json({
+        ok: true,
+        user: publicUser(req.user)
+    });
+});
+
+// ------------------------------------------------------------
+// LOGOUT
+// ------------------------------------------------------------
+
+router.post('/logout', (req, res) => {
+    res.clearCookie(COOKIE_NAME, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/'
+    });
+
+    res.json({
+        ok: true,
+        message: 'Logged out successfully.'
+    });
+});
+
+// ------------------------------------------------------------
+// UPDATE PLAYER PROGRESS
+// ------------------------------------------------------------
+
+router.put('/progress', auth, async (req, res) => {
+    try {
+        const user = req.user;
+        const body = req.body || {};
+
+        const numberFields = [
+            'coins',
+            'lives',
+            'score',
+            'hints',
+            'unlocked'
+        ];
+
+        for (const field of numberFields) {
+            if (body[field] !== undefined) {
+                const value = Number(body[field]);
+
+                if (!Number.isSafeInteger(value) || value < 0) {
+                    return res.status(400).json({
+                        ok: false,
+                        error: `Invalid ${field} value.`
+                    });
+                }
+
+                user[field] = value;
+            }
+        }
+
+        if (body.keys !== undefined) {
+            if (!Array.isArray(body.keys) ||
+                body.keys.some(key => typeof key !== 'string')) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'Invalid keys data.'
+                });
+            }
+
+            user.keys = body.keys.slice(0, 20);
+        }
+
+        if (body.done !== undefined) {
+            if (!Array.isArray(body.done) ||
+                body.done.some(item => typeof item !== 'string')) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'Invalid completed levels data.'
+                });
+            }
+
+            user.done = body.done.slice(0, 100);
+        }
+
+        if (body.best !== undefined) {
+            if (
+                !body.best ||
+                typeof body.best !== 'object' ||
+                Array.isArray(body.best)
+            ) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'Invalid best scores data.'
+                });
+            }
+
+            user.best = body.best;
+        }
+
+        await user.save();
+
+        res.json({
+            ok: true,
+            user: publicUser(user)
+        });
+
+    } catch (error) {
+        console.error('[PROGRESS]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: 'Could not save player progress.'
+        });
+    }
+});
+
+// ------------------------------------------------------------
 // LEADERBOARD
-// GET /api/leaderboard
-// ============================================================
+// ------------------------------------------------------------
 
 router.get('/leaderboard', async (req, res) => {
-  try {
-    const players = await User.find({ emailVerified: true })
-      .select('username explorerId avatar score coins unlocked done')
-      .sort({ score: -1, coins: -1 })
-      .limit(50)
-      .lean();
+    try {
+        if (!dbUp(res)) return;
 
-    return res.json({
-      ok: true,
-      players
-    });
+        const players = await User.find({
+            emailVerified: true
+        })
+            .sort({
+                score: -1,
+                coins: -1
+            })
+            .limit(20)
+            .select(
+                'username explorerId avatar score coins unlocked'
+            )
+            .lean();
 
-  } catch (error) {
-    console.error('[LEADERBOARD]', error);
-    return sendError(res, 500, 'Could not load leaderboard.');
-  }
+        res.json({
+            ok: true,
+            leaderboard: players.map((player, index) => ({
+                rank: index + 1,
+                username: player.username,
+                explorerId: player.explorerId,
+                avatar: player.avatar,
+                score: player.score,
+                coins: player.coins,
+                unlocked: player.unlocked
+            }))
+        });
+
+    } catch (error) {
+        console.error('[LEADERBOARD]', error.message);
+
+        res.status(500).json({
+            ok: false,
+            error: 'Could not load the leaderboard.'
+        });
+    }
 });
 
-// ============================================================
+// ------------------------------------------------------------
 // EXPORT ROUTER
-// ============================================================
+// ------------------------------------------------------------
 
 module.exports = router;
 
