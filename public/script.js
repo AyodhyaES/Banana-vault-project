@@ -66,6 +66,32 @@ let S={
     hintTxt:''
 };
 
+// Keep only non-secret registration details for the email-verification screen.
+// This lets the user refresh the page after receiving the email and still enter the OTP.
+const PENDING_REGISTRATION_KEY='bmv_pending_registration';
+function savePendingRegistration(){
+    if(!S.vf||S.vf.fromLogin)return;
+    try{
+        sessionStorage.setItem(PENDING_REGISTRATION_KEY,JSON.stringify({
+            username:S.vf.u,
+            email:S.vf.email,
+            explorerId:S.vf.explorerId||'',
+            avatar:Number(S.vf.avatar)||0
+        }));
+    }catch(e){}
+}
+function clearPendingRegistration(){
+    try{sessionStorage.removeItem(PENDING_REGISTRATION_KEY)}catch(e){}
+}
+try{
+    const pending=JSON.parse(sessionStorage.getItem(PENDING_REGISTRATION_KEY)||'null');
+    if(pending&&pending.username&&pending.email){
+        S.vf={u:pending.username,pw:'',email:pending.email,
+            explorerId:pending.explorerId||'',avatar:Number(pending.avatar)||0,
+            fromLogin:false,restored:true};
+    }
+}catch(e){clearPendingRegistration()}
+
 //Treasure chest SVG function
 const chest=(o,s=84)=>`<svg width="${s}" height="${s}" viewBox="0 0 100 100"><rect x="10" y="44" width="80" height="44" rx="6" fill="#8a5a1c" stroke="#3b2407" stroke-width="3"/>${o?'<path d="M10 44 L20 14 L80 14 L90 44Z" fill="#a8742a" stroke="#3b2407" stroke-width="3"/><circle cx="50" cy="30" r="12" fill="#ffd34d"/>':'<path d="M10 44 Q50 6 90 44Z" fill="#a8742a" stroke="#3b2407" stroke-width="3"/>'}<rect x="10" y="50" width="80" height="8" fill="#f5c542"/><rect x="43" y="46" width="14" height="20" rx="3" fill="#ffe27a" stroke="#3b2407" stroke-width="2"/></svg>`;
 
@@ -2220,12 +2246,13 @@ const verifyStep=()=>`
                     ?`Your email is not verified yet.<br>Press “Send a new code”, then check <b>${S.vf.email}</b>`
                     :`We sent a 6-digit code to<br><b>${S.vf.email}</b>`}
             </p>
+            <label for="vcode" style="display:block;text-align:left;color:var(--gold);font-size:.9rem;margin-top:12px">ENTER YOUR 6-DIGIT EMAIL CODE</label>
             ${fld(
                 '✉️',
                 'vcode',
-                '6-digit code',
+                'Type the code from your email',
                 'text',
-                `inputmode="numeric" maxlength="6" autocomplete="one-time-code" onkeydown="if(event.key=='Enter')verifyEmail()"`
+                `inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" oninput="this.value=this.value.replace(/\\D/g,'').slice(0,6)" onkeydown="if(event.key=='Enter')verifyEmail()"`
             )}
             <button class="wide" onclick="verifyEmail()">
                 ✔ Verify and Continue
@@ -2256,6 +2283,17 @@ async function verifyEmail(){
         });
         if(!ok||d.practice)
             return toast(d.error||'Email verification failed. Please use the emailed code.','bad');
+
+        clearPendingRegistration();
+
+        // A refresh restores only the username/email, never the password.
+        // In that case, finish verification and ask the player to sign in normally.
+        if(!credentials.password){
+            S.vf=null;
+            location.hash='#login';
+            render();
+            return toast('Email verified successfully. Please log in to continue.','good');
+        }
 
         // Email verification is not a login session: request the required login OTP.
         const loginResult=await apiPost('/api/login',credentials);
@@ -2295,6 +2333,7 @@ async function resendCode(){
 
 function cancelVerify(){
     S.vf=null;
+    clearPendingRegistration();
     S.msg='';
     render();
 }
@@ -2503,6 +2542,7 @@ async function register(){
             avatar:d.avatar??(S.av|0)
         };
         S.preId=null;
+        savePendingRegistration();
         S.msg='';
         render();
     }catch(x){
@@ -2577,7 +2617,7 @@ function render(){
         </main>
     `;
      // Automatically focuses on an input field on larger screens.
-    const f=$('ans')||$('pinin')||$('un');
+    const f=S.vf?$('vcode'):($('ans')||$('pinin')||$('un'));
     if(f&&innerWidth>700)f.focus();
     const ob=document.querySelector('.otp-box');
     if(ob&&innerWidth>700)ob.focus();
@@ -2605,6 +2645,7 @@ addEventListener('hashchange',()=>{
 
 render();
 init();
+
 
 
 
