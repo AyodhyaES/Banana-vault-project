@@ -2242,22 +2242,34 @@ const verifyStep=()=>`
     </section>
 `;
 
-// Sends the code to the server; on success the player is logged in
+// Verify registration email, then start the normal password + login-OTP flow.
 async function verifyEmail(){
     const code=(($('vcode')&&$('vcode').value)||'').replace(/\s/g,'');
     if(!/^\d{6}$/.test(code))
         return toast('Enter the 6-digit code.','bad');
     if(!S.vf)return toast('Start registration or login again.','bad');
     try{
+        const credentials={username:S.vf.u,password:S.vf.pw};
         const{ok,d}=await apiPost('/api/verify-email',{
             username:S.vf.u,
-            password:S.vf.pw,
             code
         });
-        if(!ok||!d.user||d.practice)
+        if(!ok||d.practice)
             return toast(d.error||'Email verification failed. Please use the emailed code.','bad');
+
+        // Email verification is not a login session: request the required login OTP.
+        const loginResult=await apiPost('/api/login',credentials);
+        if(!loginResult.ok||!loginResult.d||!loginResult.d.requiresOtp){
+            S.vf=null;
+            S.msg='Email verified. Please sign in to receive your login code.';
+            render();
+            return toast(loginResult.d?.error||'Email verified. Please log in again.','good');
+        }
         S.vf=null;
-        finishLogin(d.user);
+        S.tf={u:credentials.username,pw:credentials.password,email:loginResult.d.email||'',sent:true,sentAt:Date.now()};
+        S.msg='';
+        render();
+        toast('Email verified. Your login code was sent ✉️','good');
     }catch(x){
         toast('Could not reach the server. Please try again.','bad')
     }
@@ -2329,7 +2341,7 @@ async function login2fa(){
     S.verifying=true;
     toast('Checking the code…','good');
     try{
-        const{ok,d}=await apiPost('/api/login',{
+        const{ok,d}=await apiPost('/api/login/email-code',{
             username:S.tf.u,
             password:S.tf.pw,
             code
@@ -2350,11 +2362,11 @@ async function login2fa(){
 async function useEmailCode(){
     if(!S.tf)return toast('Please sign in again.','bad');
     try{
-        const{ok,d}=await apiPost('/api/login/email-code',{
+        const{ok,d}=await apiPost('/api/login',{
             username:S.tf.u,
             password:S.tf.pw
         });
-        if(!ok||d.practice)
+        if(!ok||!d.requiresOtp||d.practice)
             return toast(d.error||'A real email code could not be sent.','bad');
         S.tf.sent=true;
         S.tf.sentAt=Date.now();
@@ -2385,14 +2397,14 @@ async function login(){
         });
         if(d&&d.practice)
             return toast('Email delivery is not enabled on the server. Login is disabled until Gmail OTP is configured.','bad');
-        if(d&&d.verify){
+        if(d&&(d.verify||d.requiresVerification)){
             S.vf={u,pw,email:d.email,fromLogin:true};
             S.msg='';
             return render();
         }
         if(!ok)
             return toast(d.error||'Invalid username or password.','bad');
-        if(d&&d.twoFactor&&!d.user){
+        if(d&&(d.twoFactor||d.requiresOtp)&&!d.user){
             S.tf={
                 u,pw,
                 email:d.email||'',
@@ -2428,7 +2440,7 @@ function board(){
         const h=await fetch('/api/health',{credentials:'same-origin'});
         if(!h.ok)throw new Error('Authentication server unavailable');
         const j=await h.json();
-        if(!j.ok||!j.db)throw new Error('MongoDB is unavailable');
+        if(!j.ok||!(j.db===true||j.db==='connected'||j.database==='connected'))throw new Error('MongoDB is unavailable');
         S.api=true;
         S.apiChecked=true;
 
@@ -2483,7 +2495,7 @@ async function register(){
         });
         if(!ok||d.practice)
             return toast(d.error||'Registration requires real Gmail OTP delivery.','bad');
-        if(!d.verify)
+        if(!(d.verify||d.requiresVerification))
             return toast('The server did not start email verification. Registration was blocked.','bad');
         S.vf={
             u,pw:p,email:d.email||maskEm(em),

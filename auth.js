@@ -1,4 +1,3 @@
-
 // ============================================================
 // BANANA MYSTERY VAULT - AUTH.JS
 // Registration, Email Verification, Login OTP and Player API
@@ -304,11 +303,11 @@ async function sendEmailCode(user, purpose) {
 // ------------------------------------------------------------
 
 router.get('/health', (req, res) => {
+    const connected = mongoose.connection.readyState === 1;
     res.json({
         ok: true,
-        database: mongoose.connection.readyState === 1
-            ? 'connected'
-            : 'disconnected'
+        db: connected,
+        database: connected ? 'connected' : 'disconnected'
     });
 });
 
