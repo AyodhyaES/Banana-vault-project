@@ -9,7 +9,7 @@
    ===================================================================== */
 
 // Banana Mystery Vault - game logic (pages, puzzles, timer, sound, login, MongoDB sync)
-console.info('Banana Mystery Vault front-end v5: email code login (demo mode when there is no server)');
+console.info('Banana Mystery Vault front-end: MongoDB accounts with email OTP authentication');
 // Image path configuration
 const IMG2={
     land:"images/land.jpg",
@@ -33,9 +33,10 @@ const $=id=>document.getElementById(id),R=(a,b)=>Math.floor(Math.random()*(b-a+1
 const esc=s=>String(s).replace(/[<>&"]/g,'');
 
 //Player data Management 
+// Player records are held in memory only. Authentication and persistent progress
+// come from the Express/MongoDB backend; never store passwords or accounts locally.
 let DB={users:{},cur:null};
-try{DB=JSON.parse(localStorage.getItem('bmv2'))||DB}catch(e){}
-const save=()=>{try{localStorage.setItem('bmv2',JSON.stringify(DB))}catch(e){}syncUp()};
+const save=()=>syncUp();
 const U=()=>DB.users[DB.cur];
 
 //Page Navigation
@@ -48,16 +49,7 @@ const LV=[
     {n:3,name:'The Golden Treasure Vault',total:3,per:1,key:'👑 Golden Key'}
 ];
 
-//Leaderboard sample data
-const SEED=[
-    ['JungleJoe',4200,3],
-    ['BananaQueen',3650,3],
-    ['VaultHunter',2900,2],
-    ['Mia_K',2100,2],
-    ['Nimal',1300,1],
-    ['Tharushi',800,1]
-];
-
+// Leaderboard entries are loaded from MongoDB.
 // Game state management
 let S={
     tab:'login',
@@ -975,11 +967,6 @@ const loginCodeStep=()=>{
                     ?`Verification code sent to your registered email<br><b>${t.email}</b>`
                     :`Press “Resend code” to get a verification code at<br><b>${t.email}</b>`}
             </p>
-            ${t.practice?`<div class="note-warn">⚠ Practice mode: no email was sent.
-                The code is printed in the server terminal.</div>`:''}
-            ${t.demo?`<div class="note-warn">🧪 Demo mode (no server): an email cannot be sent,
-                so your code is shown here: <b>${t.demo.code}</b><br>
-                On the real server the code is emailed.${liveLink()}</div>`:''}
             ${otpBoxes()}
             <button class="wide" onclick="login2fa()">
                 ✔ Verify and Login
@@ -1523,7 +1510,7 @@ async function loadPuzzle(){
         if(!d.id||!d.imageUrl)throw 0;
         S.p={id:d.id,img:d.imageUrl};
     }catch(e){
-        // If the API cannot be reached, use a local practice puzzle
+        // If the puzzle API cannot be reached, use the built-in game puzzle generator
         S.p=makePuzzle(S.lvl.n);
     }
     S.t=TLIM; // Set the countdown to 45 seconds
@@ -2177,17 +2164,6 @@ const mk=u=>({
     key:u.username.toLowerCase()
 });
 
-// Generates a unique Explorer ID.
-const newId=()=>{
-    let id;
-        // Creates an ID with the BMV prefix and a random five-digit number.
-        do{id='BMV-'+R(10000,99999)
-
-            // Checks whether another player already has this Explorer ID.
-        }while(Object.values(DB.users).some(u=>u.explorerId===id)
-        );
-    return id
-};
 
 // Allows the player to select an avatar.
 function pickAv(i){
@@ -2202,16 +2178,14 @@ function pickAv(i){
     if(pv)pv.innerHTML=avatar(i,54);
 }
 
-// Shows a unique Explorer ID on the register page.
-// With the server: asks it for a free ID. Without the server: makes a local one.
+// Shows an Explorer ID supplied by the backend. No client-generated IDs.
 function ensurePreviewId(){
-    const show=()=>{const e=$('preid');if(e)e.textContent=S.preId};
+    const show=()=>{const e=$('preid');if(e)e.textContent=S.preId||'BMV-·····'};
     if(S.preId)return show();
-    if(!S.apiChecked)return;                    // still asking the server: placeholder stays
-    if(!S.api){S.preId=newId();return show()}   // no server: make a local ID
+    if(!S.api)return show();
     if(S.preBusy)return;
     S.preBusy=true;
-    fetch('/api/explorer-id')
+    fetch('/api/explorer-id',{credentials:'same-origin'})
         .then(r=>r.ok?r.json():null)
         .then(d=>{if(d&&d.explorerId){S.preId=d.explorerId;show()}})
         .catch(()=>{})
@@ -2221,18 +2195,8 @@ function ensurePreviewId(){
 // Handles player login.
 /* ---------- Email verification at sign-up ---------- */
 
-// After the server is online (see DEPLOY.md) write its address here, for example
-// 'https://banana-vault.onrender.com'. The demo notes then show a link to the real version.
-const LIVE_URL='';
-const liveLink=()=>LIVE_URL
-    ?`<br><a href="${LIVE_URL}" target="_blank" rel="noopener" style="color:var(--gold)">Open the real version →</a>`
-    :'';
-
 // "alex@gmail.com" -> "a***@gmail.com"
 const maskEm=e=>String(e||'').replace(/^(.)[^@]*(@.*)$/,'$1***$2');
-// A random 6-digit code for DEMO mode (no server, so nothing can be emailed)
-const demoCode=()=>String(R(100000,999999));
-
 // Simple email check (same rule as the server)
 const EMAIL_OK=e=>/^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(e)&&e.length<=254;
 
@@ -2251,11 +2215,6 @@ const verifyStep=()=>`
                     </div>
                 </div>
             `:''}
-            ${S.vf.practice?`<div class="note-warn">⚠ Practice mode: no email was sent.
-                The code is printed in the server terminal.</div>`:''}
-            ${S.vf.demo?`<div class="note-warn">🧪 Demo mode (no server): an email cannot be sent,
-                so your code is shown here: <b>${S.vf.demo.code}</b><br>
-                On the real server the code is emailed.${liveLink()}</div>`:''}
             <p style="margin:0 0 8px">
                 ${S.vf.fromLogin
                     ?`Your email is not verified yet.<br>Press “Send a new code”, then check <b>${S.vf.email}</b>`
@@ -2285,70 +2244,38 @@ const verifyStep=()=>`
 
 // Sends the code to the server; on success the player is logged in
 async function verifyEmail(){
-    const code=($('vcode').value||'').replace(/\s/g,'');
+    const code=(($('vcode')&&$('vcode').value)||'').replace(/\s/g,'');
     if(!/^\d{6}$/.test(code))
         return toast('Enter the 6-digit code.','bad');
-    if(S.vf.demo){                                   // DEMO mode: check the code here
-        const d=S.vf.demo;
-        if(Date.now()>d.sentAt+600000)
-            return toast('That code has expired. Press Send a new code.','bad');
-        if(code!==d.code)
-            return toast('Wrong code.','bad');
-        const v=S.vf,key=v.u.toLowerCase();
-        DB.users[key]={
-            username:v.u,name:v.u,key,
-            explorerId:v.explorerId,
-            avatar:v.avatar,
-            joined:Date.now(),
-            pw:btoa(v.pw),
-            email:d.email,
-            coins:20,lives:3,score:0,hints:1,
-            keys:[],unlocked:1,done:[]
-        };
-        DB.cur=key;
-        save();
-        S.vf=null;
-        S.msg='';
-        go('dashboard');
-        return render();
-    }
+    if(!S.vf)return toast('Start registration or login again.','bad');
     try{
         const{ok,d}=await apiPost('/api/verify-email',{
             username:S.vf.u,
             password:S.vf.pw,
             code
         });
-        if(!ok||!d.user)
-            return toast(d.error||'Wrong code.','bad');
+        if(!ok||!d.user||d.practice)
+            return toast(d.error||'Email verification failed. Please use the emailed code.','bad');
         S.vf=null;
         finishLogin(d.user);
     }catch(x){
-        toast('Could not reach the server.','bad')
+        toast('Could not reach the server. Please try again.','bad')
     }
 }
 
 // Asks the server to email a new code
 async function resendCode(){
-    if(S.vf.demo){                                   // DEMO mode: make a new code here
-        const wait=Math.ceil((S.vf.demo.sentAt+60000-Date.now())/1000);
-        if(wait>0)
-            return toast(`Please wait ${wait} seconds before asking for a new code.`,'bad');
-        S.vf.demo.code=demoCode();
-        S.vf.demo.sentAt=Date.now();
-        render();
-        return toast('A new demo code was made ✉️','good');
-    }
+    if(!S.vf)return toast('Start registration or login again.','bad');
     try{
         const{ok,d}=await apiPost('/api/resend-code',{
             username:S.vf.u,
             password:S.vf.pw
         });
-        if(!ok)
-            return toast(d.error||'Could not send a new code.','bad');
+        if(!ok||d.practice)
+            return toast(d.error||'A real email code could not be sent.','bad');
         S.vf.fromLogin=false;
-        S.vf.practice=!!d.practice;
         render();
-        toast('A new code was sent ✉️','good');
+        toast('A new code was sent to your email ✉️','good');
     }catch(x){
         toast('Could not reach the server.','bad')
     }
@@ -2373,7 +2300,7 @@ const securityCard=u=>`
             ?`<p>🔒 <b class="good">Always on.</b> After your password, the platform sends a
                temporary one-time code to your registered email address (<b>${u.emailMasked||maskEm(u.email)}</b>).
                The code works for 5 minutes, and you must type it to enter the game.
-               ${S.api?'':'<br><small>🧪 Demo mode: without the server the code is shown on the screen.</small>'}</p>`
+               </p>`
             :`<p>This account has no email address, so email codes are not available.</p>`}
     </div>
 `;
@@ -2394,38 +2321,24 @@ function finishLogin(user){
 
 // Second login step: sends the password again together with the 6-digit code.
 async function login2fa(){
-    if(S.verifying)return;                       // a check is already running
+    if(S.verifying)return;
     const code=(($('code')&&$('code').value)||'').replace(/\s/g,'');
     if(!/^\d{6}$/.test(code))
         return toast('Enter the 6-digit code.','bad');
+    if(!S.tf)return toast('Please sign in again.','bad');
     S.verifying=true;
     toast('Checking the code…','good');
     try{
-        if(S.tf.demo){                               // DEMO mode: check the code here
-            const t=S.tf;
-            if(Date.now()>t.sentAt+300000){
-                toast('That code has expired. Press Resend code.','bad');
-                return otpClear();
-            }
-            if(code!==t.demo.code){
-                t.demo.tries=(t.demo.tries||0)+1;
-                toast(t.demo.tries>=5
-                    ?'Too many wrong codes. Press Resend code.'
-                    :'Wrong code. '+(5-t.demo.tries)+' tries left.','bad');
-                return otpClear();
-            }
-            return showGranted(DB.users[t.demo.key]);   // Step 3: Access granted
-        }
         const{ok,d}=await apiPost('/api/login',{
             username:S.tf.u,
             password:S.tf.pw,
             code
         });
-        if(!ok||!d.user){
-            toast(d.error||'Wrong code. Try the newest one.','bad');
+        if(!ok||!d.user||d.practice){
+            toast(d.error||'The emailed code could not be verified.','bad');
             return otpClear();
         }
-        showGranted(d.user);   // Step 3: Access granted
+        showGranted(d.user);
     }catch(x){
         toast('Could not reach the server.','bad')
     }finally{
@@ -2435,31 +2348,20 @@ async function login2fa(){
 
 // Asks the server to email a login code (needs the password again)
 async function useEmailCode(){
-    if(S.tf.demo){                                   // DEMO mode: make a new code here
-        const wait=Math.ceil((S.tf.sentAt+60000-Date.now())/1000);
-        if(wait>0)
-            return toast(`Please wait ${wait} seconds before asking for a new code.`,'bad');
-        S.tf.demo.code=demoCode();
-        S.tf.demo.tries=0;
-        S.tf.sentAt=Date.now();
-        S.msg='';
-        render();
-        return toast('A new demo code was made ✉️','good');
-    }
+    if(!S.tf)return toast('Please sign in again.','bad');
     try{
         const{ok,d}=await apiPost('/api/login/email-code',{
             username:S.tf.u,
             password:S.tf.pw
         });
-        if(!ok)
-            return toast(d.error||'Could not send the code.','bad');
+        if(!ok||d.practice)
+            return toast(d.error||'A real email code could not be sent.','bad');
         S.tf.sent=true;
         S.tf.sentAt=Date.now();
-        S.tf.practice=!!d.practice;
         S.tf.email=d.email||S.tf.email;
         S.msg='';
         render();
-        toast('Code sent ✉️','good');
+        toast('Code sent to your email ✉️','good');
     }catch(x){
         toast('Could not reach the server.','bad')
     }
@@ -2473,76 +2375,43 @@ function cancel2fa(){
 }
 
 async function login(){
-    // Gets the username and password entered by the player.
-    const u=$('un').value.trim(),
-    pw=$('pw').value,
-    key=u.toLowerCase();  // Converts the username to lowercase for consistent lookup.
-    
-    if(S.api){
-        try{
-             // Sends the username and password to the backend.
-            const{ok,d}=await apiPost('/api/login',{
-                username:u,
-                password:pw
-            });
-            // Email not verified yet: show the "Check Your Email" screen.
-            if(d&&d.verify){
-                S.vf={u,pw,email:d.email,fromLogin:true};
-                S.msg='';
-                return render();
-            }
-            // Displays an error if login is unsuccessful.
-            if(!ok)
-                return toast(
-                            d.error||'Invalid username or password.',
-                            'bad'
-                        );
-                         // Two-factor login: the password was right, now ask for the code.
-                         if(d.twoFactor&&!d.user){
-                            S.tf={
-                                u,pw,
-                                email:d.email||'',
-                                sent:!!d.sent,
-                                sentAt:d.sent?Date.now():0,   // for the live countdowns
-                                practice:!!d.practice
-                            };
-                            S.msg='';
-                            return render();
-                         }
-                         finishLogin(d.user);
-                        }catch(x){
-                            // Displays an error if the server cannot be reached.
-                            toast('Could not reach the server.','bad')
-                        }return
-                    }
-                    // Local login fallback when the backend API is disabled.
-                    const x=DB.users[key];
-                    
-                     // Checks whether the player exists and the password matches.
-                     if(!x||x.pw!==btoa(pw))
-                        return toast('Invalid username or password.','bad');
-                    // DEMO mode (no server): accounts with an email get step 2, and the
-                    // code is shown on the screen because nothing can be emailed.
-                    if(x.email){
-                        S.tf={
-                            u,pw,
-                            email:maskEm(x.email),
-                            sent:true,
-                            sentAt:Date.now(),
-                            demo:{code:demoCode(),key}
-                        };
-                        S.msg='';
-                        return render();
-                    }
-                    DB.cur=key; // Sets the current logged-in player.
-                    save();
-                    S.msg=''; // Clears previous messages.
-                    go('dashboard'); // Opens the dashboard.
-                    render();
-                }
+    const u=($('un')&&$('un').value||'').trim();
+    const pw=$('pw')&&$('pw').value||'';
+    if(!u||!pw)return toast('Enter your username and password.','bad');
+    try{
+        const{ok,d}=await apiPost('/api/login',{
+            username:u,
+            password:pw
+        });
+        if(d&&d.practice)
+            return toast('Email delivery is not enabled on the server. Login is disabled until Gmail OTP is configured.','bad');
+        if(d&&d.verify){
+            S.vf={u,pw,email:d.email,fromLogin:true};
+            S.msg='';
+            return render();
+        }
+        if(!ok)
+            return toast(d.error||'Invalid username or password.','bad');
+        if(d&&d.twoFactor&&!d.user){
+            S.tf={
+                u,pw,
+                email:d.email||'',
+                sent:!!d.sent,
+                sentAt:d.sent?Date.now():0
+            };
+            S.msg='';
+            return render();
+        }
+        // A password-only response must never grant access.
+        return toast('The server did not require email OTP. Login was blocked.','bad');
+    }catch(x){
+        toast('Could not reach the authentication server. Please try again.','bad')
+    }
+}
+
 /*------- Prepares leaderboard information for display.----*/
 function board(){
- if(S.api)
+    if(!S.api)return [];
     return(S.lb||[]).map(p=>({
         n:p.name,
         s:p.score,
@@ -2551,151 +2420,84 @@ function board(){
         a:p.avatar,
         id:p.explorerId
     }));
-     // Creates leaderboard entries using predefined sample players.
-    const a=SEED.map((s,i)=>({
-        n:s[0],
-        s:s[1],
-        d:s[2],
-        seed:1,
-        a:i%6,
-        id:'BMV-'+(20000+i*1357)
-    }));
-    // Adds registered local players to the leaderboard.
-    Object.values(DB.users).forEach(u=>
-        a.push({
-            n:u.name,
-            s:u.score,
-            d:u.done.length,
-            me:u.key==DB.cur,
-            a:u.avatar|0,
-            id:u.explorerId
-        }));
-        // Sorts players from highest score to lowest score.
-        return a.sort((x,y)=>y.s-x.s);
-    }
+}
+
     // Initialises the application and checks the backend connection.
     async function init(){
-        try{
-             // Checks whether the backend server is available.
-            const h=await fetch('/api/health');
-            if(!h.ok)return;
-            
-            // Reads the health-check response
-            const j=await h.json();
+    try{
+        const h=await fetch('/api/health',{credentials:'same-origin'});
+        if(!h.ok)throw new Error('Authentication server unavailable');
+        const j=await h.json();
+        if(!j.ok||!j.db)throw new Error('MongoDB is unavailable');
+        S.api=true;
+        S.apiChecked=true;
 
-            // Stops if the server or database is unavailable.
-            if(!j.ok||!j.db)return;
-
-             // Enables backend API mode.
-            S.api=true;
-            S.apiChecked=true;
-            
-            // Requests the currently authenticated player's information.
-            const r=await fetch('/api/me');
-            
-            if(r.ok){
-
-                 // Reads the player information from the server.
-                const{user}=await r.json();
-                
-                 // Prepares the player data.
+        const r=await fetch('/api/me',{credentials:'same-origin'});
+        if(r.ok){
+            const{user}=await r.json();
+            if(user){
                 const m=mk(user);
-                
-                 // Stores the player and restores the current session.
                 DB.users[m.key]=m;
-                DB.cur=m.key
-            }else DB.cur=null; // No authenticated player session was found.
-            
-            loadBoard();  // Loads the leaderboard and refreshes the interface.
-            render()
-        }catch(e){
-             // Handles connection or request errors.
-            toast('An error occurred while initializing the application.','bad');
-        }finally{
-            // The server check is finished (server up or down).
-            S.apiChecked=true;
-            if(!S.api&&(location.hash||'')=='#register')ensurePreviewId();
+                DB.cur=m.key;
+            }
+        }else{
+            DB.cur=null;
+            DB.users={};
         }
+        await loadBoard();
+        render();
+    }catch(e){
+        S.api=false;
+        S.apiChecked=true;
+        DB={users:{},cur:null};
+        render();
+        toast('Authentication service or MongoDB is unavailable. Login and registration require the live server.','bad');
+    }finally{
+        if(S.api&&(location.hash||'')=='#register')ensurePreviewId();
     }
+}
+
 // Handles new player registration.
 async function register(){
-
-      // Gets the username and password entered by the player.
-    const u=$('un').value.trim(),
-    p=$('pw').value;
-
+    const u=($('un')&&$('un').value||'').trim();
+    const p=$('pw')&&$('pw').value||'';
     if(!/^[A-Za-z0-9_]{3,16}$/.test(u))
-         // Validates the username format.
-        return toast(
-                'Username must be 3 to 16 letters, numbers or _ .',
-                'bad'
-            );
-    // Email address (needed only when the server is running)
-    const em=($('em').value||'').trim();
+        return toast('Username must be 3 to 16 letters, numbers or _.','bad');
+    const em=(($('em')&&$('em').value)||'').trim();
     if(!EMAIL_OK(em))
         return toast('Please enter a valid email address.','bad');
-
     if(p.length<8)
-        // Checks whether the password contains at least 8 characters.
         return toast('Password needs 8+ characters.','bad');
-
     if(p!==$('pw2').value)
-        // Checks whether both password fields match.
         return toast('Passwords do not match.','bad');
-    
     if(!$('tc').checked)
-        // Checks whether the player accepted the terms and privacy policy.
         return toast('Please accept the Terms & Privacy Policy.','bad');
-    
-     // Converts the username to lowercase for consistent lookup.
-    const key=u.toLowerCase();
 
-    if(S.api){
-        try{ // Sends registration details to the backend.
-            const{ok,d}=await apiPost('/api/register',{
-                username:u,
-                email:em,
-                password:p,
-                avatar:S.av|0,
-                explorerId:S.preId||''
-            });
-            if(!ok) // Displays an error if registration fails.
-                return toast(
-                    d.error||'Could not create the account.',
-                    'bad'
-                );
-                // The server emailed a code: ask for it before the account is active.
-                if(d.verify){
-                    S.vf={u,pw:p,email:d.email,explorerId:d.explorerId,avatar:d.avatar,practice:!!d.practice};
-                    S.preId=null;
-                    S.msg='';
-                    return render();
-                }
-                S.preId=null;
-                finishLogin(d.user); // Server without email verification: log in directly.
-            }catch(x){  // Handles server connection errors.
-                toast('Could not reach the server.','bad')
-            }
-            return
-        }
-        // Local fallback: checks whether the username already exists.
-        if(DB.users[key])
-            return toast('That username is taken.','bad');
+    try{
+        const{ok,d}=await apiPost('/api/register',{
+            username:u,
+            email:em,
+            password:p,
+            avatar:S.av|0,
+            explorerId:S.preId||''
+        });
+        if(!ok||d.practice)
+            return toast(d.error||'Registration requires real Gmail OTP delivery.','bad');
+        if(!d.verify)
+            return toast('The server did not start email verification. Registration was blocked.','bad');
+        S.vf={
+            u,pw:p,email:d.email||maskEm(em),
+            explorerId:d.explorerId||S.preId,
+            avatar:d.avatar??(S.av|0)
+        };
+        S.preId=null;
+        S.msg='';
+        render();
+    }catch(x){
+        toast('Could not reach the authentication server. Please try again.','bad')
+    }
+}
 
-            // DEMO mode (no server): an email cannot be sent, so the sign-up code is
-            // shown on the screen. The account is made after the code is typed.
-            S.vf={
-                u,pw:p,
-                email:maskEm(em),
-                explorerId:S.preId||newId(),
-                avatar:S.av|0,
-                demo:{code:demoCode(),sentAt:Date.now(),email:em}
-            };
-            S.preId=null;
-            S.msg='';
-            render();
-        }
-    
 // Main function responsible for rendering the application interface.
 function render(){
      // Checks whether a valid player is currently logged in.
@@ -2791,3 +2593,4 @@ addEventListener('hashchange',()=>{
 
 render();
 init();
+

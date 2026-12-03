@@ -1,6 +1,6 @@
 
 // ============================================================
-// BANANA MYSTERY VAULT - MONGODB CONNECTION AND PLAYER MODEL
+// BANANA MYSTERY VAULT - DATABASE CONNECTION AND USER MODEL
 // ============================================================
 
 const mongoose = require('mongoose');
@@ -17,15 +17,12 @@ mongoose.connect(uri)
     .then(() => {
         console.log('[DATABASE] MongoDB connected successfully.');
     })
-    .catch(error => {
-        console.error(
-            '[DATABASE] MongoDB connection failed:',
-            error.message
-        );
+    .catch((error) => {
+        console.error('[DATABASE ERROR]', error.message);
     });
 
 // ============================================================
-// PLAYER SCHEMA
+// USER SCHEMA
 // ============================================================
 
 const userSchema = new mongoose.Schema({
@@ -37,9 +34,7 @@ const userSchema = new mongoose.Schema({
     username: {
         type: String,
         required: true,
-        trim: true,
-        minlength: 3,
-        maxlength: 16
+        trim: true
     },
 
     usernameKey: {
@@ -53,8 +48,7 @@ const userSchema = new mongoose.Schema({
         type: String,
         required: true,
         trim: true,
-        lowercase: true,
-        maxlength: 254
+        lowercase: true
     },
 
     emailKey: {
@@ -69,6 +63,7 @@ const userSchema = new mongoose.Schema({
         required: true
     },
 
+    // Keep uniqueness in the index declaration below only.
     explorerId: {
         type: String,
         required: true
@@ -96,8 +91,8 @@ const userSchema = new mongoose.Schema({
     },
 
     emailCodeExpires: {
-        type: Number,
-        default: 0
+        type: Date,
+        default: null
     },
 
     emailCodeTries: {
@@ -106,8 +101,8 @@ const userSchema = new mongoose.Schema({
     },
 
     emailCodeSentAt: {
-        type: Number,
-        default: 0
+        type: Date,
+        default: null
     },
 
     verificationCreatedAt: {
@@ -116,7 +111,7 @@ const userSchema = new mongoose.Schema({
     },
 
     // --------------------------------------------------------
-    // EMAIL OTP - LOGIN VERIFICATION
+    // LOGIN EMAIL OTP
     // --------------------------------------------------------
 
     emailOtpHash: {
@@ -125,8 +120,8 @@ const userSchema = new mongoose.Schema({
     },
 
     emailOtpExpires: {
-        type: Number,
-        default: 0
+        type: Date,
+        default: null
     },
 
     emailOtpTries: {
@@ -135,12 +130,12 @@ const userSchema = new mongoose.Schema({
     },
 
     emailOtpSentAt: {
-        type: Number,
-        default: 0
+        type: Date,
+        default: null
     },
 
     // --------------------------------------------------------
-    // AUTHENTICATOR APP - TOTP
+    // AUTHENTICATOR APP TWO-FACTOR AUTHENTICATION
     // --------------------------------------------------------
 
     twoFactorSecret: {
@@ -159,27 +154,31 @@ const userSchema = new mongoose.Schema({
     },
 
     // --------------------------------------------------------
-    // PLAYER GAME PROGRESS
+    // GAME PROGRESS
     // --------------------------------------------------------
 
     coins: {
         type: Number,
-        default: 20
+        default: 20,
+        min: 0
     },
 
     lives: {
         type: Number,
-        default: 3
+        default: 3,
+        min: 0
     },
 
     score: {
         type: Number,
-        default: 0
+        default: 0,
+        min: 0
     },
 
     hints: {
         type: Number,
-        default: 1
+        default: 1,
+        min: 0
     },
 
     keys: {
@@ -189,11 +188,12 @@ const userSchema = new mongoose.Schema({
 
     unlocked: {
         type: Number,
-        default: 1
+        default: 1,
+        min: 1
     },
 
     done: {
-        type: [Number],
+        type: [String],
         default: []
     },
 
@@ -208,9 +208,10 @@ const userSchema = new mongoose.Schema({
 
 // ============================================================
 // DATABASE INDEXES
+// Each index is declared only once.
 // ============================================================
 
-// Unique username - ignores uppercase/lowercase differences.
+// Unique username
 userSchema.index(
     { usernameKey: 1 },
     {
@@ -221,7 +222,7 @@ userSchema.index(
     }
 );
 
-// Unique email - ignores uppercase/lowercase differences.
+// Unique email
 userSchema.index(
     { emailKey: 1 },
     {
@@ -232,35 +233,34 @@ userSchema.index(
     }
 );
 
-// Unique Explorer ID.
+// Unique Explorer ID - declared ONLY here.
+// Do not add unique: true or index: true to the field above.
 userSchema.index(
     { explorerId: 1 },
-    {
-        unique: true
-    }
+    { unique: true }
 );
 
-// Automatically remove unverified registrations after 24 hours.
-// This requires verificationCreatedAt to be set during registration.
+// Automatically remove unverified accounts after 24 hours.
 userSchema.index(
     { verificationCreatedAt: 1 },
     {
-        expireAfterSeconds: 24 * 60 * 60,
+        expireAfterSeconds: 86400,
         partialFilterExpression: {
-            emailVerified: false,
-            verificationCreatedAt: { $type: 'date' }
+            emailVerified: false
         }
     }
 );
 
 // ============================================================
-// PLAYER MODEL
+// USER MODEL
 // ============================================================
 
-const User = mongoose.model('User', userSchema);
+const User =
+    mongoose.models.User ||
+    mongoose.model('User', userSchema);
 
 // ============================================================
-// EXPORT
+// EXPORTS
 // ============================================================
 
 module.exports = {
